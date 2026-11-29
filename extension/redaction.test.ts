@@ -301,8 +301,23 @@ test("messages and tool call arguments never reach the model with a registered k
 
 	writeFileSync(join(directory, "broken"), "");
 	assert.deepEqual(await handlers.input({ text: "use SECRET now" }, ctx), { action: "handled" });
-	assert.equal((await handlers.tool_call({ toolName: "bash", input: { command: "echo SECRET" } }, ctx))?.block, true);
+	const broken = await handlers.tool_call({ toolName: "bash", input: { command: "echo SECRET" } }, ctx);
 	rmSync(join(directory, "broken"));
+	assert.equal(broken?.block, true);
+	assert.match(broken.reason, /^pi-credentials could not check this call for credentials: /);
+	assert.doesNotMatch(broken.reason, /Keychain is locked/);
+
+	const unlock = /login Keychain is locked.*security unlock-keychain ~\/Library\/Keychains\/login\.keychain-db/;
+	writeFileSync(join(directory, "redaction-response"), JSON.stringify({ error: { code: "keychain-failed", message: "Read 'pi-credentials.catalog': User interaction is not allowed." } }));
+	const locked = await handlers.tool_call({ toolName: "ask_user_question", input: { question: "next?" } }, ctx);
+	assert.deepEqual(await handlers.input({ text: "clean" }, ctx), { action: "handled" });
+	const lockedResult = await handlers.tool_result({ content: [{ type: "text", text: "clean" }] }, ctx);
+	rmSync(join(directory, "redaction-response"));
+	assert.equal(locked?.block, true);
+	assert.match(locked.reason, unlock);
+	assert.match(locked.reason, /do not retry tools/);
+	assert.match(notes.at(-1) ?? "", unlock);
+	assert.match(lockedResult.content[0].text, unlock);
 });
 
 test("remote sudo never falls back locally and preserves admission refusals", async () => {
