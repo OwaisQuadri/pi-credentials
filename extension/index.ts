@@ -49,6 +49,15 @@ function describeEnv(result: EnvResult): string {
 	].filter(Boolean).join(" ");
 }
 
+function isKeychainLocked(error: unknown): boolean {
+	return error instanceof Error && error.message.includes("User interaction is not allowed");
+}
+
+function describeCheckFailure(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error);
+	return isKeychainLocked(error) ? `the login Keychain is locked (${message}). Unlock it with: security unlock-keychain ~/Library/Keychains/login.keychain-db` : message;
+}
+
 function sessionDirectory(ctx: ExtensionContext): { sessionDir?: string } {
 	const directory = ctx.sessionManager.getSessionDir();
 	return directory ? { sessionDir: resolve(directory) } : {};
@@ -563,7 +572,7 @@ export default function piCredentials(pi: ExtensionAPI) {
 			ctx.ui.notify("pi-credentials replaced a credential in your message before sending it.", "warning");
 			return { action: "transform", text: result.pieces[0], images: event.images };
 		} catch (error) {
-			const reason = `did not send this message because it could not check it for credentials: ${error instanceof Error ? error.message : String(error)}`;
+			const reason = `did not send this message because it could not check it for credentials: ${describeCheckFailure(error)}`;
 			if (ctx.hasUI) ctx.ui.setWidget("pi-credentials-notice", [`pi-credentials: ${reason}`]);
 			else ctx.ui.notify(`pi-credentials ${reason}`, "error");
 			return { action: "handled" };
@@ -582,9 +591,8 @@ export default function piCredentials(pi: ExtensionAPI) {
 			for (const key of Object.keys(input)) delete input[key];
 			Object.assign(input, redacted);
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			if (message.includes("User interaction is not allowed")) return { block: true, reason: `pi-credentials could not check this call for credentials because the login Keychain is locked (${message}). Every tool call stays blocked until the user unlocks the Keychain. Stop now and do not retry tools. In a plain reply, ask the user to run: security unlock-keychain ~/Library/Keychains/login.keychain-db` };
-			return { block: true, reason: `pi-credentials could not check this call for credentials: ${message}` };
+			const advice = isKeychainLocked(error) ? " Every tool call stays blocked until the user unlocks the Keychain. Stop now and do not retry tools. In a plain reply, give the user that command." : "";
+			return { block: true, reason: `pi-credentials could not check this call for credentials: ${describeCheckFailure(error)}${advice}` };
 		}
 		return undefined;
 	});
@@ -833,7 +841,7 @@ export default function piCredentials(pi: ExtensionAPI) {
 			}
 			return { content, structuredContent: structuredContent as typeof event.structuredContent, details: parsedDetails };
 		} catch (error) {
-			return withheld(`redaction failed: ${error instanceof Error ? error.message : String(error)}`);
+			return withheld(`redaction failed: ${describeCheckFailure(error)}`);
 		}
 	});
 }
