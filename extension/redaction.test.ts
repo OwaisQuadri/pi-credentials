@@ -303,6 +303,14 @@ test("messages and tool call arguments never reach the model with a registered k
 	assert.deepEqual(await handlers.input({ text: "use SECRET now" }, ctx), { action: "handled" });
 	assert.equal((await handlers.tool_call({ toolName: "bash", input: { command: "echo SECRET" } }, ctx))?.block, true);
 	rmSync(join(directory, "broken"));
+
+	writeFileSync(join(directory, "redaction-response"), JSON.stringify({ error: { code: "keychain", message: "Read 'pi-credentials.catalog': User interaction is not allowed." } }));
+	const locked = await handlers.tool_call({ toolName: "ask_user_question", input: { question: "next?" } }, ctx);
+	rmSync(join(directory, "redaction-response"));
+	assert.equal(locked?.block, true);
+	assert.match(locked.reason, /login Keychain is locked/);
+	assert.match(locked.reason, /do not retry tools/);
+	assert.match(locked.reason, /security unlock-keychain ~\/Library\/Keychains\/login\.keychain-db/);
 });
 
 test("remote sudo never falls back locally and preserves admission refusals", async () => {

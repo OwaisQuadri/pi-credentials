@@ -582,7 +582,9 @@ export default function piCredentials(pi: ExtensionAPI) {
 			for (const key of Object.keys(input)) delete input[key];
 			Object.assign(input, redacted);
 		} catch (error) {
-			return { block: true, reason: `pi-credentials could not check this call for credentials: ${error instanceof Error ? error.message : String(error)}` };
+			const message = error instanceof Error ? error.message : String(error);
+			if (message.includes("User interaction is not allowed")) return { block: true, reason: `pi-credentials could not check this call for credentials because the login Keychain is locked (${message}). Every tool call stays blocked until the user unlocks the Keychain. Stop now and do not retry tools. In a plain reply, ask the user to run: security unlock-keychain ~/Library/Keychains/login.keychain-db` };
+			return { block: true, reason: `pi-credentials could not check this call for credentials: ${message}` };
 		}
 		return undefined;
 	});
