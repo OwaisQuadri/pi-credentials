@@ -8,6 +8,10 @@ public struct Project: Codable, Equatable, Sendable {
     self.name = name
     self.repositories = repositories
   }
+
+  public func target(id: String) -> String {
+    "project \(name.debugDescription) (\(id)); repositories: \(repositories.isEmpty ? "none" : repositories.joined(separator: ", "))"
+  }
 }
 
 public enum ProjectChange {
@@ -36,6 +40,25 @@ extension Catalog {
   public func projectIDs(forRepository repository: String?) -> [String] {
     guard let repository else { return [] }
     return projects.keys.sorted().filter { projects[$0]!.repositories.contains(repository) }
+  }
+
+  public func authorizeAdd(
+    name: String, summary: String, scope: String?, repository: String?,
+    authenticateOwner: (String) throws -> Void
+  ) throws -> [String] {
+    var reason = "store a new credential '\(name)': \(summary)"
+    if let scope {
+      guard let id = projectID(forScope: scope), let project = projects[id], let repository,
+        project.repositories.contains(repository)
+      else {
+        throw CredentialError(
+          "invalid-add-scope",
+          "A new credential can be granted only to a project that includes this repository. Nothing was stored. Use /cred grant after storing it.")
+      }
+      reason += "; let agents use it in \(project.target(id: id))"
+    }
+    try authenticateOwner(reason)
+    return scope.map { [$0] } ?? []
   }
 
   public mutating func applyProjectChange(

@@ -342,6 +342,20 @@ async function askMetadata(ctx: ExtensionContext, kind?: Kind) {
 	return { kind: selectedKind, description: description.trim(), hosts, apps };
 }
 
+async function chooseAddGrant(name: string, catalog: Catalog, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ scope?: string } | undefined> {
+	if (!catalog.projectIDs.length) return {};
+	const scopes = catalog.projectIDs.map((id) => `project:${id}`);
+	const choices = scopes.map((scope) => `Store and grant to ${describeScope(scope, catalog)}`);
+	const choice = await ctx.ui.select(`Grant ${name} to a project that includes this repository?`, [...choices, "Store only"], { signal });
+	if (!choice) return undefined;
+	const index = choices.indexOf(choice);
+	return index < 0 ? {} : { scope: scopes[index] };
+}
+
+function describeGrantedStore(name: string, scope: string, catalog: Catalog): string {
+	return `Stored ${name}. Agents may use it in ${describeScope(scope, catalog)}.`;
+}
+
 async function runCommand(argumentText: string, ctx: ExtensionContext, pi: ExtensionAPI): Promise<string | undefined> {
 	const [subcommand = "list", name, ...rest] = argumentText.trim().split(/\s+/).filter(Boolean);
 	const cwd = ctx.cwd;
@@ -368,8 +382,10 @@ async function runCommand(argumentText: string, ctx: ExtensionContext, pi: Exten
 			if (!metadata) return undefined;
 			const value = await ctx.ui.input(`Value for ${name}`, "Paste the secret");
 			if (!value) return undefined;
-			await callHelper("add", { name, value, ...metadata });
-			return `Stored ${name}. Grant it with /cred grant ${name} <scope>.`;
+			const grant = await chooseAddGrant(name, catalog, ctx);
+			if (!grant) return undefined;
+			const result = await callHelper<{ granted?: string }>("add", { name, value, cwd, ...metadata, ...grant });
+			return result.granted ? describeGrantedStore(name, result.granted, catalog) : `Stored ${name}. Grant it with /cred grant ${name} <scope>.`;
 		}
 		case "register": {
 			requireName();
@@ -798,19 +814,24 @@ export default function piCredentials(pi: ExtensionAPI) {
 			if (!ctx.hasUI) throw new Error("No user is present to enter a credential. Record the need and continue with other work.");
 			if (!input.description.trim()) throw new Error("Give a description of what the credential is for.");
 			if (input.secret !== undefined && !secretHandles.has(input.secret)) throw new Error("Unknown or already used secret handle. If cred_ask already saved it, use that credential; otherwise ask the user again with ask_user_question secure: true.");
+			const catalog = await refresh(ctx.cwd);
 			const value = input.secret !== undefined
 				? secretHandles.get(input.secret)
 				: await ctx.ui.input(`${input.reason} · value for ${input.name} (${input.kind})`, "Paste the secret, or press Escape to decline", { signal });
 			if (!value) throw new Error("The user declined to enter the credential.");
+			const grant = await chooseAddGrant(input.name, catalog, ctx, signal);
+			if (!grant) throw new Error("The user declined to store the credential.");
 			if (input.secret !== undefined) secretHandles.delete(input.secret);
+			let granted: string | undefined;
 			try {
-				await callHelper("add", { name: input.name, value, kind: input.kind, description: input.description.trim(), hosts: input.hosts ?? [] });
+				({ granted } = await callHelper<{ granted?: string }>("add", { name: input.name, value, kind: input.kind, description: input.description.trim(), hosts: input.hosts ?? [], cwd: ctx.cwd, ...grant }));
 			} catch (error) {
 				if (input.secret !== undefined) secretHandles.set(input.secret, value);
 				throw error;
 			}
 			await refresh(ctx.cwd);
-			return { content: [{ type: "text", text: `Stored as ${input.name}. It is not granted yet; ask the user to run /cred grant ${input.name} <scope>, or call cred_request and accept the grant prompt.` }], details: { name: input.name } };
+			const text = granted ? describeGrantedStore(input.name, granted, catalog) : `Stored as ${input.name}. It is not granted yet; ask the user to run /cred grant ${input.name} <scope>, or call cred_request and accept the grant prompt.`;
+			return { content: [{ type: "text", text }], details: { name: input.name, granted } };
 		},
 	});
 

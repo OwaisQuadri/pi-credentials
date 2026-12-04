@@ -136,6 +136,7 @@ ln -s <package directory>/scripts/cred.zsh ~/.local/bin/cred
 - `/cred list` opens a scrollable picker: name, kind, description, grants, last use.
 - **Owner confirmation is required for add, register, edit, grant, revoke, group, delete, rotated, and scrub.** macOS asks for Touch ID, or your login password when Touch ID is unavailable. The prompt names the change, such as the old and new hosts, the group patterns, or the Keychain item to take over. Use needs no prompt.
 - `/cred edit` changes the value or the metadata: description, kind, hosts, apps, rotation link, and environment variable. It never shows the value. A new value counts as a rotation.
+- `/cred add` and `cred_ask` can grant the new credential to a project that includes this repository. After you enter the value, select the project. One owner confirmation then shows the credential and the project, and stores and grants together. Select "Store only" to grant later. Press Escape to cancel; nothing is stored. When no project includes this repository, no picker appears and the credential is stored without a grant.
 - `/cred grant <credential> project:<identifier>` grants a credential to an explicit project through the same owner confirmation as other grants. Tab completion shows project names beside their scopes.
 
 ### Projects
@@ -161,7 +162,7 @@ Three routes bring a new secret in. None shows the value to the model.
 
 1. **You start it.** `/cred add <name>` opens an input box.
 2. **The agent starts it.** `cred_ask(name, reason)` opens the same input box mid-task.
-3. **The agent asks with `pi-ask-user`.** `ask_user_question` with `secure: true` shows the value by default, and Ctrl+T masks it. The model gets only a session handle, such as `{{secret:3f9a01bc}}`. `pi-ask-user` hands the value to this package through Pi's in-process event bus. `cred_ask` with `secret: <handle>` then saves it without asking again. Saving requires Touch ID and uses up the handle. Handles last until Pi exits.
+3. **The agent asks with `pi-ask-user`.** `ask_user_question` with `secure: true` shows the value by default, and Ctrl+T masks it. The model gets only a session handle, such as `{{secret:3f9a01bc}}`. `pi-ask-user` hands the value to this package through Pi's in-process event bus. `cred_ask` with `secret: <handle>` then saves it without asking for the value again. The project picker from `/cred add` still applies: Escape stores nothing, and the handle stays usable. Saving requires Touch ID and uses up the handle. Handles last until Pi exits.
 
 ## Missing access
 
@@ -329,7 +330,7 @@ Each command reads one JSON object from standard input and writes one JSON objec
 |---|---|---|
 | `list` | `cwd` | No; returns credentials with `lastUse`, legacy groups, projects, current `projectIDs`, and optional repository identity |
 | `register` | `name`, `service`, `kind`, `description`, optional `account`, `hosts`, `apps`, `rotation` | Yes |
-| `add` | `name`, `value`, `kind`, `description`, optional `service` and metadata | Yes |
+| `add` | `name`, `value`, `kind`, `description`, optional `service`, metadata, and `scope` (`project:<identifier>` of a project that includes the repository in `cwd`; one confirmation covers the store and the grant). Returns `stored` and, only when the grant was made, `granted` with the scope | Yes |
 | `edit` | `name`, and the metadata or `value` to change | Yes |
 | `grant`, `revoke` | `name`, `scope` (`global`, legacy group, or `project:<identifier>`) | Yes |
 | `project-create` | `name` | Yes |

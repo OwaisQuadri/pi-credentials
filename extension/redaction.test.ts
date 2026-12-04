@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -18,7 +18,8 @@ case "$1" in
     if [ -e "${directory}/sudo-response" ]; then cat "${directory}/sudo-response"; else echo '{"status":0,"stdout":"fixture","stderr":"","isTruncated":false,"isTimedOut":false}'; fi ;;
   add)
     printf '%s' "$input" > "${directory}/add.json"
-    echo '{"added":true}' ;;
+    if [ -e "${directory}/add-response" ]; then cat "${directory}/add-response"; exit 0; fi
+    printf '%s' "$input" | /usr/bin/python3 -c 'import json,os,sys; i=json.load(sys.stdin); s=i.get("scope"); p="${directory}/catalog.json"; ids=json.load(open(p))["projectIDs"] if os.path.exists(p) else []; print(json.dumps({"error":{"code":"invalid-add-scope","message":"Nothing was stored."}} if s and s.removeprefix("project:") not in ids else dict(stored=i["name"], **({"granted":s} if s else {}))))' ;;
   request)
     printf '%s' "$input" > "${directory}/request.json"
     printf '%s' "$input" | /usr/bin/python3 -c 'import json,sys; r=json.load(sys.stdin)["request"]; p=r.get("outputFile"); print(json.dumps({"error":{"code":"output-file-refused","message":"Existing paths are refused."}} if p=="existing" else {"status":200,"body":"NEVER_RETURN","isTruncated":False,"redacted":[],"unavailable":[]} if p=="legacy" else {"status":200,"contentType":"application/octet-stream","outputFile":p,"byteCount":1000001,"body":"NEVER_RETURN","isTruncated":False,"redacted":[],"unavailable":[]} if p else {"status":200,"body":"text response","isTruncated":False,"redacted":[],"unavailable":[]}))' ;;
@@ -388,4 +389,101 @@ test("cred_ask saves a secret handle once and refuses unknown handles", async ()
 	assert.equal(JSON.parse(readFileSync(join(directory, "add.json"), "utf8")).value, "handle-value-123");
 	assert.doesNotMatch(JSON.stringify(result), /handle-value-123/);
 	await assert.rejects(tools.cred_ask.execute("fixture", input, undefined, undefined, ctx), /already used secret handle/);
+});
+
+test("a new credential and its grant to a member project go to the helper in one add call", async () => {
+	const id = "11111111-1111-4111-8111-111111111111";
+	const scope = `project:${id}`;
+	writeFileSync(join(directory, "catalog.json"), JSON.stringify({
+		credentials: [], groups: {}, projectGroups: [], projectIDs: [id],
+		projects: { [id]: { name: "Current project", repositories: ["/fixture/.git"] } },
+	}));
+	const notes: string[] = [];
+	let choice = "";
+	const ctx = {
+		cwd: directory, hasUI: true, sessionManager: { getSessionId: () => "fixture" },
+		ui: {
+			input: async () => "typed-value-123", notify: (text: string) => notes.push(text),
+			select: async (_title: string, options: string[]) => options.find((option) => option.includes(choice)),
+		},
+	};
+	const added = () => JSON.parse(readFileSync(join(directory, "add.json"), "utf8"));
+	try {
+		choice = "Current project";
+		const result = await tools.cred_ask.execute("fixture", { name: "asked", reason: "test", kind: "api-key", description: "fixture" }, undefined, undefined, ctx);
+		assert.deepEqual({ scope: added().scope, cwd: added().cwd }, { scope, cwd: directory });
+		assert.match(result.content[0].text, /Agents may use it in Current project/);
+		await commands.cred.handler("add typed api-key", ctx);
+		assert.deepEqual({ scope: added().scope, cwd: added().cwd }, { scope, cwd: directory });
+		assert.match(notes.pop() ?? "", /Agents may use it in Current project/);
+		choice = "Store only";
+		await commands.cred.handler("add other api-key", ctx);
+		assert.equal(added().scope, undefined);
+		assert.match(notes.pop() ?? "", /Grant it with \/cred grant other/);
+		writeFileSync(join(directory, "add-response"), '{"stored":"older"}');
+		choice = "Current project";
+		const older = await tools.cred_ask.execute("fixture", { name: "older", reason: "test", kind: "api-key", description: "fixture" }, undefined, undefined, ctx);
+		assert.equal(added().scope, scope);
+		assert.match(older.content[0].text, /It is not granted yet/);
+		assert.equal(older.details.granted, undefined);
+	} finally {
+		rmSync(join(directory, "catalog.json"));
+		rmSync(join(directory, "add-response"), { force: true });
+	}
+});
+
+test("a refused grant scope stores nothing, claims no grant, and keeps the secret handle usable", async () => {
+	const id = "11111111-1111-4111-8111-111111111111";
+	const catalog = (projectIDs: string[]) => writeFileSync(join(directory, "catalog.json"), JSON.stringify({
+		credentials: [], groups: {}, projectGroups: [], projectIDs,
+		projects: { [id]: { name: "Current project", repositories: ["/fixture/.git"] } },
+	}));
+	let isRefusing = true;
+	const ctx = {
+		cwd: directory, hasUI: true, sessionManager: { getSessionId: () => "fixture" },
+		ui: {
+			input: async () => { throw new Error("must not prompt"); }, notify: () => undefined,
+			select: async (_title: string, options: string[]) => {
+				if (isRefusing) catalog([]);
+				return options.find((option) => option.includes("Current project"));
+			},
+		},
+	};
+	const handle = "{{secret:0022ccdd}}";
+	events["ask-user-question:secret"]({ handle, value: "refused-value-123" });
+	const input = { name: "refused", reason: "test", kind: "api-key", description: "fixture", secret: handle };
+	try {
+		catalog([id]);
+		const refusal = await tools.cred_ask.execute("fixture", input, undefined, undefined, ctx).then(() => undefined, (error: Error) => error);
+		assert.ok(refusal instanceof Error);
+		assert.match(refusal.message, /Nothing was stored\./);
+		assert.doesNotMatch(refusal.message, /Agents may use|granted/i);
+		isRefusing = false;
+		catalog([id]);
+		const saved = await tools.cred_ask.execute("fixture", input, undefined, undefined, ctx);
+		assert.equal(JSON.parse(readFileSync(join(directory, "add.json"), "utf8")).value, "refused-value-123");
+		assert.match(saved.content[0].text, /Agents may use it in Current project/);
+	} finally {
+		rmSync(join(directory, "catalog.json"));
+	}
+});
+
+test("Escape at the project picker stores nothing", async () => {
+	const id = "11111111-1111-4111-8111-111111111111";
+	writeFileSync(join(directory, "catalog.json"), JSON.stringify({
+		credentials: [], groups: {}, projectGroups: [], projectIDs: [id],
+		projects: { [id]: { name: "Current project", repositories: ["/fixture/.git"] } },
+	}));
+	const ctx = {
+		cwd: directory, hasUI: true, sessionManager: { getSessionId: () => "fixture" },
+		ui: { input: async () => "typed-value-123", notify: () => undefined, select: async (title: string, options: string[]) => title.startsWith("Grant") ? undefined : options[0] },
+	};
+	try {
+		rmSync(join(directory, "add.json"), { force: true });
+		await assert.rejects(tools.cred_ask.execute("fixture", { name: "escaped", reason: "test", kind: "api-key", description: "fixture" }, undefined, undefined, ctx), /declined to store/);
+		await commands.cred.handler("add escaped api-key", ctx);
+		assert.equal(existsSync(join(directory, "add.json")), false);
+	} finally {
+		rmSync(join(directory, "catalog.json"));
+	}
 });

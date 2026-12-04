@@ -116,6 +116,37 @@ import Testing
   #expect(try JSONDecoder().decode(Catalog.self, from: JSONEncoder().encode(catalog)) == catalog)
 }
 
+@Test func addTimeGrantAcceptsOnlyAProjectThatIncludesTheRepository() throws {
+  var catalog = Catalog()
+  let member = try catalog.applyProjectChange(.create(name: "Member")) { _ in }
+  let other = try catalog.applyProjectChange(.create(name: "Other")) { _ in }
+  let repository = "/fixture/.git"
+  _ = try catalog.applyProjectChange(.membership(id: member, repository: repository, isAdded: true))
+  { _ in }
+  _ = try catalog.applyProjectChange(.membership(id: member, repository: "/sibling/.git", isAdded: true))
+  { _ in }
+  var reasons: [String] = []
+  let grants = try catalog.authorizeAdd(
+    name: "key", summary: "api-key", scope: Catalog.projectScope(member), repository: repository
+  ) { reasons.append($0) }
+  #expect(grants == [Catalog.projectScope(member)])
+  #expect(
+    reasons == [
+      "store a new credential 'key': api-key; let agents use it in project \"Member\" (\(member)); repositories: /fixture/.git, /sibling/.git"
+    ])
+  let refused: [(String, String?)] = [
+    (Catalog.projectScope(other), repository), (Catalog.globalScope, repository),
+    ("project:missing", repository), (Catalog.projectScope(member), nil),
+  ]
+  for (scope, candidate) in refused {
+    #expect(throws: CredentialError.self) {
+      try catalog.authorizeAdd(name: "key", summary: "api-key", scope: scope, repository: candidate) {
+        _ in Issue.record("A refused scope must not reach owner authentication.")
+      }
+    }
+  }
+}
+
 @Test func deniedProjectMembershipDoesNotChangeCatalog() throws {
   var catalog = Catalog()
   let id = try catalog.applyProjectChange(.create(name: "Project")) { _ in }

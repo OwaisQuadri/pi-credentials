@@ -306,7 +306,9 @@ func run(_ command: String, _ input: Input) async throws {
       }
       credential.service = input.service ?? "pi-credentials/\(name)"
       credential.account = name
-      try Keychain.authenticateOwner(reason: "store a new credential '\(name)': \(summary(credential))")
+      credential.grants = try catalog.authorizeAdd(
+        name: name, summary: summary(credential), scope: input.scope, repository: repository,
+        authenticateOwner: Keychain.authenticateOwner)
       do {
         try Keychain.add(service: credential.service, account: name, data: Data(value.utf8))
       } catch let error as CredentialError where error.code == "keychain-exists" {
@@ -315,7 +317,9 @@ func run(_ command: String, _ input: Input) async throws {
     }
     catalog.credentials[name] = credential
     try Keychain.saveCatalog(catalog)
-    emit(["stored": name])
+    var reply = ["stored": name]
+    reply["granted"] = credential.grants.first
+    emit(reply)
 
   case "edit":
     let name = try required(input.name, "name")
@@ -376,7 +380,7 @@ func run(_ command: String, _ input: Input) async throws {
     }
     let target: String
     if let projectID, let project = catalog.projects[projectID] {
-      target = "project \(project.name.debugDescription) (\(projectID)); repositories: \(project.repositories.isEmpty ? "none" : project.repositories.joined(separator: ", "))"
+      target = project.target(id: projectID)
     } else {
       target = scope == Catalog.globalScope
         ? "every project"
