@@ -537,7 +537,12 @@ func git(_ directory: String, _ arguments: [String]) -> Int32 {
 
 func requireUncommittable(_ path: String) throws {
   let directory = (path as NSString).deletingLastPathComponent
-  guard git(directory, ["rev-parse", "--is-inside-work-tree"]) == 0 else { return }
+  guard git(directory, ["rev-parse", "--is-inside-work-tree"]) == 0 else {
+    throw CredentialError(
+      "outside-work-tree",
+      "\(path) is not inside a Git work tree, so Git cannot ignore it. Pass a path relative to the project from the project's working directory, or an absolute path inside the project."
+    )
+  }
   guard git(directory, ["ls-files", "--error-unmatch", "--", path]) != 0 else {
     throw CredentialError("tracked", "Git tracks \(path). Remove it from the index first: git rm --cached.")
   }

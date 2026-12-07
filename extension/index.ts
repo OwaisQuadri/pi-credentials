@@ -725,7 +725,7 @@ export default function piCredentials(pi: ExtensionAPI) {
 		label: "Write .env",
 		description: "Write a .env file with the api-key and app-password credentials granted to this project, under each credential's variable name from cred_list. Git must ignore the file. You may create it but not read it.",
 		parameters: Type.Object({
-			path: Type.Optional(Type.String({ description: "File named .env or .env.<suffix>, relative to the project. Default .env." })),
+			path: Type.Optional(Type.String({ description: "File named .env or .env.<suffix>, relative to the project's working directory, or absolute inside the project. It must be inside a Git work tree that ignores it. Default .env." })),
 			names: Type.Optional(Type.Array(Type.String(), { description: "Credentials to include. Default: every granted api-key and app-password." })),
 		}, { additionalProperties: false }),
 		async execute(_id, input, signal, _update, ctx) {
