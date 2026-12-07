@@ -1,7 +1,7 @@
 import { DynamicBorder, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -323,10 +323,19 @@ function parseKind(text: string | undefined): Kind | undefined {
 	return text as Kind;
 }
 
+function isExecutableFile(path: string): boolean {
+	try {
+		accessSync(path, constants.X_OK);
+		return statSync(path).isFile();
+	} catch {
+		return false;
+	}
+}
+
 function parseApps(text: string): string[] {
 	const apps = text.split(",").map((app) => app.trim()).filter(Boolean);
 	for (const app of apps) {
-		if (app.includes("/") && !(isAbsolute(app) && existsSync(app))) throw new HelperError("invalid-apps", `${app} is not an absolute path to an existing executable.`);
+		if (app.includes("/") && !(isAbsolute(app) && isExecutableFile(app))) throw new HelperError("invalid-apps", `${app} is not an absolute path to an executable file.`);
 	}
 	return apps;
 }
