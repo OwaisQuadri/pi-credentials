@@ -121,7 +121,7 @@ public struct Credential: Codable, Equatable, Sendable {
       throw CredentialError(
         "confirmation-too-long",
         "The confirmation has \(reason.count) characters, but Touch ID can show only \(touchIDTextLimit). "
-          + "Shorten the credential description or the project name, or allow fewer or shorter executable paths. Nothing changed.")
+          + "Shorten what this dialog lists, such as the description, rotation link, names or executable paths. Nothing changed.")
     }
   }
 }

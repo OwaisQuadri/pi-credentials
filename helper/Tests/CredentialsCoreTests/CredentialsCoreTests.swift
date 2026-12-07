@@ -330,9 +330,9 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   var credential = Credential(description: description, kind: .password, service: "s")
   credential.apps = [path]
   credential.executablePins = [path: pin]
-  let repositories = (1...5).map { "\(home)/Documents/GitHub/android-app-with-a-long-name-\($0)/.git" }
+  let repositories = (1...11).map { "\(home)/Documents/GitHub/android-app-with-a-long-name-\($0)/.git" }
 
-  for count in [1, 2, 5] {
+  for count in [1, 2, 5, 11] {
     var catalog = Catalog()
     catalog.credentials["android-test"] = credential
     let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
@@ -353,8 +353,14 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
     for dialog in [add, grant] {
       #expect(dialog.contains("(\(pin.shortSummary))") && dialog.contains(project))
     }
-    for dialog in ["edit 'android-test': \(change)", add, grant] {
+    for dialog in ["edit 'android-test': \(change)", grant] {
       #expect(throws: Never.self) { try credential.validateConfirmation(dialog) }
+    }
+    if count < 11 {
+      #expect(throws: Never.self) { try credential.validateConfirmation(add) }
+    } else {
+      let error = try #require(throws: CredentialError.self) { try credential.validateConfirmation(add) }
+      #expect(error.code == "confirmation-too-long" && add.count == 401)
     }
   }
 
@@ -366,7 +372,7 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   let grant = try catalog.accessChangeReason(
     name: "android-test", scope: Catalog.projectScope(project), isGranted: true)
   let error = try #require(throws: CredentialError.self) { try verbose.validateConfirmation(grant) }
-  #expect(error.code == "confirmation-too-long" && error.description.contains("Shorten the credential description"))
+  #expect(error.code == "confirmation-too-long" && error.description.contains("Shorten what this dialog lists"))
 }
 
 @Test func signingIdentifierWithHiddenOrControlCharactersIsRefused() {
