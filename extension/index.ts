@@ -323,6 +323,14 @@ function parseKind(text: string | undefined): Kind | undefined {
 	return text as Kind;
 }
 
+function parseApps(text: string): string[] {
+	const apps = text.split(",").map((app) => app.trim()).filter(Boolean);
+	for (const app of apps) {
+		if (app.includes("/") && !(isAbsolute(app) && existsSync(app))) throw new HelperError("invalid-apps", `${app} is not an absolute path to an existing executable.`);
+	}
+	return apps;
+}
+
 async function askMetadata(ctx: ExtensionContext, kind?: Kind) {
 	const selectedKind = kind ?? await ctx.ui.select("Kind", kinds) as Kind | undefined;
 	if (!selectedKind) return undefined;
@@ -335,9 +343,9 @@ async function askMetadata(ctx: ExtensionContext, kind?: Kind) {
 		if (text === undefined) return undefined;
 		hosts = text.split(",").map((host) => host.trim()).filter(Boolean);
 	} else if (selectedKind === "password" || selectedKind === "passcode") {
-		const text = await ctx.ui.input("Apps that may receive it by typing", "Bundle identifiers, such as com.apple.ScreenContinuity (empty means no typing)");
+		const text = await ctx.ui.input("Apps that may receive it by typing", "Bundle identifiers or absolute executable paths, such as com.apple.ScreenContinuity (empty means no typing)");
 		if (text === undefined) return undefined;
-		apps = text.split(",").map((app) => app.trim()).filter(Boolean);
+		apps = parseApps(text);
 	}
 	return { kind: selectedKind, description: description.trim(), hosts, apps };
 }
@@ -416,11 +424,11 @@ async function runCommand(argumentText: string, ctx: ExtensionContext, pi: Exten
 				change.kind = kind;
 			} else {
 				const current = field === "hosts" ? listing.hosts.join(", ") : field === "apps" ? listing.apps.join(", ") : field === "description" ? listing.description : field === "environment variable" ? listing.env : listing.rotation ?? "";
-				const text = await ctx.ui.input(`New ${field} (now: ${current || "none"})`, field === "hosts" ? "comma separated, empty means any host" : field === "apps" ? "comma separated bundle identifiers, empty means never typed" : "");
+				const text = await ctx.ui.input(`New ${field} (now: ${current || "none"})`, field === "hosts" ? "comma separated, empty means any host" : field === "apps" ? "comma separated bundle identifiers or absolute executable paths, empty means never typed" : "");
 				if (text === undefined || (field === "description" && !text.trim())) return undefined;
 				const list = text.split(",").map((item) => item.trim()).filter(Boolean);
 				if (field === "hosts") change.hosts = list;
-				else if (field === "apps") change.apps = list;
+				else if (field === "apps") change.apps = parseApps(text);
 				else if (field === "description") change.description = text.trim();
 				else if (field === "environment variable") change.env = text.trim();
 				else change.rotation = text.trim();
