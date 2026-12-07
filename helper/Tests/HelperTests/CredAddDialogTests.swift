@@ -1,8 +1,8 @@
-import CredentialsCore
 import Foundation
 import Security
 import Testing
 
+@testable import CredentialsCore
 @testable import Helper
 
 struct ItemKey: Hashable {
@@ -129,7 +129,15 @@ struct Fixture {
   }
 
   func run(_ command: String, _ request: [String: Any]) async throws {
+    let previousAgentDirectory = getenv("PI_CODING_AGENT_DIR").map { String(cString: $0) }
     setenv("PI_CODING_AGENT_DIR", directory.appendingPathComponent("agent").path, 1)
+    defer {
+      if let previousAgentDirectory {
+        setenv("PI_CODING_AGENT_DIR", previousAgentDirectory, 1)
+      } else {
+        unsetenv("PI_CODING_AGENT_DIR")
+      }
+    }
     let input = try JSONDecoder().decode(Input.self, from: JSONSerialization.data(withJSONObject: request))
     try await Keychain.$calls.withValue(keychain.calls) {
       try await Signing.$pin.withValue({ _ in emulatorPin }) {
@@ -163,6 +171,7 @@ struct Fixture {
   @Test(arguments: [("Test login", 376), ("Android emulator shared test login", 400)])
   func addShowsTheTeamAndWarningsOfAnEmulatorWithinTouchID(description: String, length: Int) async throws {
     let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
     try await fixture.add(description: description)
     let dialog = try fixture.show("/cred add, \(description.count)-character description")
     #expect(
@@ -177,6 +186,7 @@ struct Fixture {
 
   @Test func addRefusesADescriptionThatPushesTheDialogPastTouchID() async throws {
     let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let error = try await #require(throws: CredentialError.self) {
       try await fixture.add(description: "Android emulator shared test logins")
     }
@@ -192,6 +202,7 @@ struct Fixture {
       description: "Android emulator shared test login", kind: .password, service: "pi-credentials/\(credentialName)")
     credential.account = credentialName
     let fixture = try Fixture(credentials: [credentialName: credential])
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
     try await fixture.run("edit", ["name": credentialName, "apps": [emulatorPath]])
     let dialog = try fixture.show("/cred edit apps")
     #expect(

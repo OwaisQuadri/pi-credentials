@@ -2,14 +2,14 @@ import Foundation
 import LocalAuthentication
 import Security
 
-public struct KeychainCalls: Sendable {
-  public var copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
-  public var add: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
-  public var update: @Sendable (CFDictionary, CFDictionary) -> OSStatus
-  public var delete: @Sendable (CFDictionary) -> OSStatus
-  public var authenticateOwner: @Sendable (String) throws -> Void
+struct KeychainCalls: Sendable {
+  var copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  var add: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  var update: @Sendable (CFDictionary, CFDictionary) -> OSStatus
+  var delete: @Sendable (CFDictionary) -> OSStatus
+  var authenticateOwner: @Sendable (String) throws -> Void
 
-  public init(
+  init(
     copyMatching: @escaping @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
     add: @escaping @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
     update: @escaping @Sendable (CFDictionary, CFDictionary) -> OSStatus,
@@ -23,7 +23,7 @@ public struct KeychainCalls: Sendable {
     self.authenticateOwner = authenticateOwner
   }
 
-  public static let system = KeychainCalls(
+  static let system = KeychainCalls(
     copyMatching: SecItemCopyMatching, add: SecItemAdd, update: SecItemUpdate, delete: SecItemDelete,
     authenticateOwner: askOwner)
 
@@ -48,7 +48,7 @@ public struct KeychainCalls: Sendable {
 }
 
 public enum Keychain {
-  @TaskLocal public static var calls = KeychainCalls.system
+  @TaskLocal static var calls = KeychainCalls.system
 
   public static let catalogService = "pi-credentials.catalog"
   static let catalogAccount = "catalog"
