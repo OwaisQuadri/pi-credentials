@@ -56,9 +56,10 @@ extension Catalog {
     } else {
       throw CredentialError("unknown-scope", "Use 'global', a defined group, or project:<identifier> from /project list.")
     }
-    return isGranted
-      ? "let agents use '\(name)' in \(target): \(credential.summary(isPinInFull: false))"
-      : "stop agents using '\(name)' in \(target)"
+    guard isGranted else { return "stop agents using '\(name)' in \(target)" }
+    let reason = "let agents use '\(name)' in \(target): \(credential.summary(isPinInFull: false))"
+    try credential.validateConfirmation(reason)
+    return reason
   }
 
   public func authorizeAdd(

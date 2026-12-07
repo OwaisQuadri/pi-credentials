@@ -369,10 +369,14 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   verbose.description = String(repeating: "d", count: 256)
   catalog.credentials["android-test"] = verbose
   let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
-  let grant = try catalog.accessChangeReason(
-    name: "android-test", scope: Catalog.projectScope(project), isGranted: true)
-  let error = try #require(throws: CredentialError.self) { try verbose.validateConfirmation(grant) }
+  let error = try #require(throws: CredentialError.self) {
+    try catalog.accessChangeReason(name: "android-test", scope: Catalog.projectScope(project), isGranted: true)
+  }
   #expect(error.code == "confirmation-too-long" && error.description.contains("Shorten what this dialog lists"))
+
+  catalog.groups["long"] = (1...8).map { "github.com/example/repository-with-a-long-name-\($0)" }
+  let revoke = try catalog.accessChangeReason(name: "android-test", scope: "long", isGranted: false)
+  #expect(revoke.count > touchIDTextLimit)
 }
 
 @Test func signingIdentifierWithHiddenOrControlCharactersIsRefused() {

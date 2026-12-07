@@ -369,7 +369,7 @@ func run(_ command: String, _ input: Input) async throws {
     let scope = try required(input.scope, "scope")
     let reason = try catalog.accessChangeReason(name: name, scope: scope, isGranted: command == "grant")
     var credential = try catalog.credential(name)
-    try authenticateOwner(showing: credential, reason: reason)
+    try Keychain.authenticateOwner(reason: reason)
     credential.grants.removeAll { $0 == scope }
     if command == "grant" { credential.grants.append(scope) }
     catalog.credentials[name] = credential
