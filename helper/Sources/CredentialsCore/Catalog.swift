@@ -240,7 +240,7 @@ public struct Catalog: Codable, Equatable, Sendable {
   }
 
   public static func validateSigningIdentifier(_ identifier: String) throws {
-    try validate([identifier], field: "signing-identifier", pattern: #"[A-Za-z0-9._-]+"#, length: 256)
+    try validate([identifier], field: "signing-identifier", pattern: #"[A-Za-z0-9._+-]+"#, length: 256)
   }
 
   public static func validatePlain(_ text: String, field: String) throws {
