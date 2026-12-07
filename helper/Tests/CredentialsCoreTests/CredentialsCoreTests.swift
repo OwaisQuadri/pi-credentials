@@ -228,3 +228,162 @@ let catalog = Catalog(
   #expect(after.seen(ScanEntry.nameKey("anthropic", after.findings)) == 100)
   #expect(scanSignature(unreadable, unavailable: ["anthropic"]) != scanSignature(unreadable, unavailable: []))
 }
+
+let emulatorPath = "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
+let emulatorPin = ExecutablePin(
+  requirement: #"(identifier "qemu-system-aarch64" and certificate leaf[subject.OU] = TEAM) and anchor apple generic"#,
+  identifier: "qemu-system-aarch64", team: "TEAM", signer: "Developer ID Application: Google LLC (TEAM)",
+  isInjectable: true, localTeams: ["OTHER"])
+
+func typingError(_ credential: Credential, bundleIdentifier: String?, executablePath: String?) -> CredentialError? {
+  do {
+    _ = try credential.appGrant(
+      name: "pin", app: "qemu-system-aarch64", bundleIdentifier: bundleIdentifier, executablePath: executablePath)
+    return nil
+  } catch let error as CredentialError {
+    return error
+  } catch {
+    return CredentialError("other", "")
+  }
+}
+
+@Test func processWithoutBundleIdentifierNamesItselfAndTheFix() {
+  let credential = Credential(description: "", kind: .password, service: "s", apps: ["com.apple.Terminal"])
+  let error = typingError(credential, bundleIdentifier: nil, executablePath: emulatorPath)
+  #expect(error?.code == "app-no-bundle-identifier")
+  #expect(
+    error?.description
+      == "'qemu-system-aarch64' (\(emulatorPath)) has no bundle identifier, so no allowed bundle identifier can match it. "
+      + "To allow it, ask the user to run: /cred edit pin apps, and add the executable path \(emulatorPath).")
+}
+
+@Test func executableGrantMatchesOnlyItsExactPathAndPinnedSignature() throws {
+  var credential = Credential(
+    description: "", kind: .password, service: "s", apps: ["com.apple.ScreenContinuity", emulatorPath])
+  #expect(typingError(credential, bundleIdentifier: nil, executablePath: emulatorPath)?.code == "app-unpinned")
+  credential.executablePins = [emulatorPath: emulatorPin]
+  let grant = try credential.appGrant(name: "pin", app: "qemu", bundleIdentifier: nil, executablePath: emulatorPath)
+  #expect(grant == AppGrant(target: emulatorPath, requirement: emulatorPin.requirement))
+  for path in ["/tmp/qemu-system-aarch64", emulatorPath.uppercased(), emulatorPath + "/"] {
+    #expect(typingError(credential, bundleIdentifier: nil, executablePath: path)?.code == "app-no-bundle-identifier")
+  }
+  let bundle = try credential.appGrant(
+    name: "pin", app: "iPhone Mirroring", bundleIdentifier: "COM.apple.screencontinuity", executablePath: emulatorPath)
+  #expect(bundle.requirement == #"anchor apple generic and identifier "COM.apple.screencontinuity""#)
+  #expect((try? Catalog.validateApps(["com.apple.ScreenContinuity", emulatorPath])) != nil)
+  for apps in [["sdk/emulator/qemu"], ["/a] → [b"], ["/a,b"], ["/a//b"], ["/a\nb"]] {
+    #expect((try? Catalog.validateApps(apps)) == nil)
+  }
+}
+
+@Test func savingAppsPinsTheResolvedPathOnceAndShowsThePin() throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let binary = directory.appendingPathComponent("qemu-system-aarch64").resolvingSymlinksInPath().path
+  let link = directory.appendingPathComponent("qemu").path
+  #expect(FileManager.default.createFile(atPath: binary, contents: Data()))
+  try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: binary)
+  var pinned: [String] = []
+  var credential = Credential(description: "test", kind: .password, service: "s")
+  let before = credential
+  try credential.setApps(["com.apple.ScreenContinuity", link]) { path in
+    pinned.append(path)
+    return emulatorPin
+  }
+  #expect(credential.apps == ["com.apple.ScreenContinuity", binary])
+  #expect(pinned == [binary])
+  let shown =
+    "\(binary) (signed as \"qemu-system-aarch64\" by \"Developer ID Application: Google LLC (TEAM)\", team TEAM; "
+    + "warning: allows code injection; an agent could read typed text)"
+  #expect(credential.appsChange(from: before) == "apps → [com.apple.ScreenContinuity, \(shown)]")
+  #expect(credential.summary(isPinInFull: true) == "password, no hosts; \"test\"; types into \(shown)")
+
+  let saved = credential
+  try credential.setApps([binary]) { _ in throw CredentialError("repinned", "") }
+  #expect(credential.executablePins == saved.executablePins)
+  #expect(credential.appsChange(from: saved) == "apps → [\(shown)] (removed com.apple.ScreenContinuity)")
+
+  var unpinned = credential
+  unpinned.executablePins = nil
+  #expect(credential.appsChange(from: unpinned) == "apps → [\(shown)]")
+}
+
+@Test func pinOfATeamThatThisMacCanSignAsWarnsAndStillFitsTouchID() throws {
+  let team = "ABCDE12345"
+  let pin = ExecutablePin(
+    requirement: "", identifier: "qemu-system-aarch64", team: team,
+    signer: "Developer ID Application: Google LLC (\(team))", isInjectable: true, localTeams: [team])
+  #expect(
+    pin.summary
+      == "signed as \"qemu-system-aarch64\" by \"Developer ID Application: Google LLC (\(team))\", team \(team); "
+      + "warning: this Mac can sign as this team; an agent could have signed it; "
+      + "warning: allows code injection; an agent could read typed text")
+  #expect(
+    pin.shortSummary
+      == "team \(team); warning: this Mac can sign as this team; warning: allows code injection")
+
+  let home = "/Users/\(String(repeating: "u", count: 11))"
+  let path = "\(home)/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
+  #expect(path.count == 87)
+  let description = "Android emulator shared test login"
+  var credential = Credential(description: description, kind: .password, service: "s")
+  credential.apps = [path]
+  credential.executablePins = [path: pin]
+  let repositories = (1...11).map { "\(home)/Documents/GitHub/android-app-with-a-long-name-\($0)/.git" }
+
+  for count in [1, 2, 5, 11] {
+    var catalog = Catalog()
+    catalog.credentials["android-test"] = credential
+    let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
+    for repository in repositories.prefix(count) {
+      _ = try catalog.applyProjectChange(.membership(id: project, repository: repository, isAdded: true)) { _ in }
+    }
+    let scope = Catalog.projectScope(project)
+
+    let change = credential.appsChange(from: Credential(description: "", kind: .password, service: "s")) ?? ""
+    var add = ""
+    _ = try catalog.authorizeAdd(
+      name: "android-test", summary: credential.summary(isPinInFull: false), scope: scope,
+      repository: repositories[0]
+    ) { add = $0 }
+    let grant = try catalog.accessChangeReason(name: "android-test", scope: scope, isGranted: true)
+    #expect(change.contains(pin.summary))
+    #expect(grant.contains("repositories: \(count)"))
+    for dialog in [add, grant] {
+      #expect(dialog.contains("(\(pin.shortSummary))") && dialog.contains(project))
+    }
+    for dialog in ["edit 'android-test': \(change)", grant] {
+      #expect(throws: Never.self) { try credential.validateConfirmation(dialog) }
+    }
+    if count < 11 {
+      #expect(throws: Never.self) { try credential.validateConfirmation(add) }
+    } else {
+      let error = try #require(throws: CredentialError.self) { try credential.validateConfirmation(add) }
+      #expect(error.code == "confirmation-too-long" && add.count == 401)
+    }
+  }
+
+  var catalog = Catalog()
+  var verbose = credential
+  verbose.description = String(repeating: "d", count: 256)
+  catalog.credentials["android-test"] = verbose
+  let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
+  let error = try #require(throws: CredentialError.self) {
+    try catalog.accessChangeReason(name: "android-test", scope: Catalog.projectScope(project), isGranted: true)
+  }
+  #expect(error.code == "confirmation-too-long" && error.description.contains("Shorten what this dialog lists"))
+
+  catalog.groups["long"] = (1...8).map { "github.com/example/repository-with-a-long-name-\($0)" }
+  let revoke = try catalog.accessChangeReason(name: "android-test", scope: "long", isGranted: false)
+  #expect(revoke.count > touchIDTextLimit)
+}
+
+@Test func signingIdentifierWithHiddenOrControlCharactersIsRefused() {
+  #expect((try? Catalog.validateSigningIdentifier("qemu-system-aarch64")) != nil)
+  #expect((try? Catalog.validateSigningIdentifier("com.example.App_2")) != nil)
+  #expect((try? Catalog.validateSigningIdentifier("com.apple.flex++")) != nil)
+  for identifier in ["a\u{202E}b", "a\u{200B}b", "a\u{7}b", "a b", ""] {
+    #expect((try? Catalog.validateSigningIdentifier(identifier)) == nil)
+  }
+}

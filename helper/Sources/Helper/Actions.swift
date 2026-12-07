@@ -335,17 +335,102 @@ func describeCommand(_ command: [String]) -> String {
   }.joined(separator: " ")
 }
 
-func isAppleSigned(_ pid: pid_t, identifier: String) -> Bool {
+func isSigned(_ pid: pid_t, requirement text: String) -> Bool {
   var code: SecCode?
   let attributes = [kSecGuestAttributePid: pid] as CFDictionary
   guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else {
     return false
   }
   var requirement: SecRequirement?
-  let text = "anchor apple generic and identifier \(identifier.debugDescription)"
   guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess
   else { return false }
   return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+}
+
+let injectionEntitlements = [
+  "com.apple.security.get-task-allow", "com.apple.security.cs.disable-library-validation",
+  "com.apple.security.cs.allow-dyld-environment-variables",
+]
+
+enum Signing {
+  @TaskLocal static var pin: @Sendable (String) throws -> ExecutablePin = executablePin(atPath:)
+}
+
+func executablePin(atPath path: String) throws -> ExecutablePin {
+  var isDirectory: ObjCBool = false
+  guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+    throw CredentialError("invalid-apps", "'\(path)' is not an existing executable file.")
+  }
+  var code: SecStaticCode?
+  var requirement: SecRequirement?
+  var text: CFString?
+  var anchor: SecRequirement?
+  var information: CFDictionary?
+  let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures)
+  guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
+    SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess,
+    SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess, let requirement,
+    SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text,
+    SecRequirementCreateWithString("anchor apple generic" as CFString, [], &anchor) == errSecSuccess,
+    SecCodeCopySigningInformation(
+      code, SecCSFlags(rawValue: kSecCSSigningInformation | kSecCSRequirementInformation), &information)
+      == errSecSuccess,
+    let information = information as? [String: Any],
+    let identifier = information[kSecCodeInfoIdentifier as String] as? String
+  else {
+    throw CredentialError("app-unsigned", "'\(path)' has no valid code signature, so it cannot be pinned.")
+  }
+  try Catalog.validateSigningIdentifier(identifier)
+  guard SecStaticCodeCheckValidity(code, flags, anchor) == errSecSuccess else {
+    throw CredentialError(
+      "app-unanchored",
+      "'\(path)' is ad hoc signed or signed with a certificate that Apple did not issue. "
+        + "Any local program can make such a signature, so it cannot be pinned.")
+  }
+  let signatureFlags = (information[kSecCodeInfoFlags as String] as? UInt32).map(SecCodeSignatureFlags.init) ?? []
+  let entitlements = information[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]
+  let isInjectable =
+    !signatureFlags.contains(.runtime)
+    || injectionEntitlements.contains { entitlements[$0] as? Bool == true }
+  var signer: CFString?
+  guard let leaf = (information[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first,
+    SecCertificateCopyCommonName(leaf, &signer) == errSecSuccess, let signer,
+    (try? Catalog.validatePlain(signer as String, field: "signer")) != nil
+  else {
+    throw CredentialError(
+      "app-unsigned", "'\(path)' has no plain signing certificate name to show, so it cannot be pinned.")
+  }
+  return ExecutablePin(
+    requirement: "(\(text as String)) and anchor apple generic", identifier: identifier,
+    team: information[kSecCodeInfoTeamIdentifier as String] as? String, signer: signer as String,
+    isInjectable: isInjectable, localTeams: try localSigningTeams())
+}
+
+func localSigningTeams() throws -> Set<String> {
+  let query: [CFString: Any] = [kSecClass: kSecClassIdentity, kSecMatchLimit: kSecMatchLimitAll, kSecReturnRef: true]
+  var result: CFTypeRef?
+  let status = SecItemCopyMatching(query as CFDictionary, &result)
+  guard status != errSecItemNotFound else { return [] }
+  guard status == errSecSuccess, let identities = result as? [SecIdentity] else {
+    throw CredentialError(
+      "keychain-identities", "Cannot list the signing identities on this Mac (status \(status)), so the pin cannot be checked.")
+  }
+  var teams: Set<String> = []
+  for identity in identities {
+    var certificate: SecCertificate?
+    guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate,
+      let values = SecCertificateCopyValues(certificate, [kSecOIDX509V1SubjectName] as CFArray, nil) as? [String: Any],
+      let subject = values[kSecOIDX509V1SubjectName as String] as? [String: Any],
+      let fields = subject[kSecPropertyKeyValue as String] as? [[String: Any]]
+    else {
+      throw CredentialError(
+        "keychain-identities", "Cannot read a signing certificate on this Mac, so the pin cannot be checked.")
+    }
+    for field in fields where field[kSecPropertyKeyLabel as String] as? String == kSecOIDOrganizationalUnitName as String {
+      if let team = field[kSecPropertyKeyValue as String] as? String { teams.insert(team) }
+    }
+  }
+  return teams
 }
 
 func frontmostPid() -> pid_t? {
@@ -377,19 +462,17 @@ func typeValue(
     throw CredentialError("app-not-running", "No running app matches '\(app)'.")
   }
   guard matches.count == 1 else {
-    throw CredentialError("app-ambiguous", "\(matches.count) running apps match '\(app)'. Use a bundle identifier.")
+    let advice =
+      matches.allSatisfy { $0.bundleIdentifier == nil }
+      ? "Run only one instance." : "Use a bundle identifier, or run only one instance."
+    throw CredentialError("app-ambiguous", "\(matches.count) running apps match '\(app)'. \(advice)")
   }
-  let identity = target.bundleIdentifier ?? ""
-  guard !credential.apps.isEmpty else {
-    throw CredentialError(
-      "apps-required", "Typing needs an allowed-apps list. Ask the user to run: /cred edit \(name) and set apps.")
-  }
-  guard credential.apps.contains(where: { $0.caseInsensitiveCompare(identity) == .orderedSame }) else {
-    throw CredentialError(
-      "app-not-allowed", "'\(identity)' is not in the allowed apps: \(credential.apps.joined(separator: ", ")).")
-  }
-  guard isAppleSigned(target.processIdentifier, identifier: identity) else {
-    throw CredentialError("app-unsigned", "'\(identity)' does not have a valid Apple-issued signature.")
+  let grant = try credential.appGrant(
+    name: name, app: app, bundleIdentifier: target.bundleIdentifier,
+    executablePath: target.executableURL?.resolvingSymlinksInPath().path)
+  let identity = grant.target
+  guard isSigned(target.processIdentifier, requirement: grant.requirement) else {
+    throw CredentialError("app-unsigned", "'\(identity)' does not satisfy its required code signature: \(grant.requirement)")
   }
   if isActivating {
     target.activate()
@@ -429,7 +512,7 @@ func typeValue(
     try post(CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true))
     try post(CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false))
   }
-  return identity.isEmpty ? (target.localizedName ?? app) : identity
+  return identity
 }
 
 let envKinds: Set<Kind> = [.apiKey, .appPassword]

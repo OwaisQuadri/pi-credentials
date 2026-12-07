@@ -24,6 +24,7 @@ public struct Credential: Codable, Equatable, Sendable {
   public var account: String?
   public var hosts: [String]
   public var apps: [String]
+  public var executablePins: [String: ExecutablePin]?
   public var rotation: String?
   public var grants: [String]
   public var env: String?
@@ -48,6 +49,122 @@ public struct Credential: Codable, Equatable, Sendable {
     self.rotation = rotation
     self.grants = grants
   }
+
+  public func appGrant(name: String, app: String, bundleIdentifier: String?, executablePath: String?) throws
+    -> AppGrant
+  {
+    guard !apps.isEmpty else {
+      throw CredentialError(
+        "apps-required", "Typing needs an allowed-apps list. Ask the user to run: /cred edit \(name) and set apps.")
+    }
+    guard let bundleIdentifier, !bundleIdentifier.isEmpty else {
+      if let executablePath, apps.contains(executablePath) {
+        guard let pin = executablePins?[executablePath] else {
+          throw CredentialError(
+            "app-unpinned",
+            "'\(executablePath)' has no pinned code signature. Ask the user to run: /cred edit \(name) apps, and save the apps again.")
+        }
+        return AppGrant(target: executablePath, requirement: pin.requirement)
+      }
+      guard let executablePath else {
+        throw CredentialError(
+          "app-no-bundle-identifier", "'\(app)' has no bundle identifier and no executable path, so no allowed app can match it.")
+      }
+      throw CredentialError(
+        "app-no-bundle-identifier",
+        "'\(app)' (\(executablePath)) has no bundle identifier, so no allowed bundle identifier can match it. "
+          + "To allow it, ask the user to run: /cred edit \(name) apps, and add the executable path \(executablePath).")
+    }
+    guard apps.contains(where: { $0.caseInsensitiveCompare(bundleIdentifier) == .orderedSame }) else {
+      throw CredentialError(
+        "app-not-allowed", "'\(bundleIdentifier)' is not in the allowed apps: \(apps.joined(separator: ", ")).")
+    }
+    return AppGrant(
+      target: bundleIdentifier, requirement: "anchor apple generic and identifier \(bundleIdentifier.debugDescription)")
+  }
+
+  public mutating func setApps(_ entries: [String], pin: (String) throws -> ExecutablePin) throws {
+    try Catalog.validateApps(entries)
+    let resolved = entries.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).resolvingSymlinksInPath().path : $0 }
+    try Catalog.validateApps(resolved)
+    var pins: [String: ExecutablePin] = [:]
+    for path in resolved where path.hasPrefix("/") {
+      pins[path] = try executablePins?[path] ?? pin(path)
+    }
+    apps = resolved
+    executablePins = pins.isEmpty ? nil : pins
+  }
+
+  public func summary(isPinInFull: Bool) -> String {
+    let hostText = hosts.isEmpty ? "any host" : hosts.joined(separator: ", ")
+    let rotationText = rotation.map { "; rotation link \($0)" } ?? ""
+    let pinText = apps.filter { executablePins?[$0] != nil }
+      .map { "; types into \(appEntry($0, isPinInFull: isPinInFull))" }.joined()
+    return "\(kind.rawValue), \(kind == .apiKey ? hostText : "no hosts"); "
+      + "\(description.debugDescription)\(rotationText)\(pinText)"
+  }
+
+  public func appsChange(from before: Credential) -> String? {
+    guard before.apps != apps || before.executablePins != executablePins else { return nil }
+    let removed = before.apps.filter { !apps.contains($0) }
+    return "apps → [\(apps.map { appEntry($0, isPinInFull: true) }.joined(separator: ", "))]"
+      + (removed.isEmpty ? "" : " (removed \(removed.joined(separator: ", ")))")
+  }
+
+  func appEntry(_ app: String, isPinInFull: Bool) -> String {
+    guard let pin = executablePins?[app] else { return app }
+    return "\(app) (\(isPinInFull ? pin.summary : pin.shortSummary))"
+  }
+
+  public func validateConfirmation(_ reason: String) throws {
+    guard executablePins == nil || reason.count <= touchIDTextLimit else {
+      throw CredentialError(
+        "confirmation-too-long",
+        "The confirmation has \(reason.count) characters, but Touch ID can show only \(touchIDTextLimit). "
+          + "Shorten what this dialog lists, such as the description, rotation link, names or executable paths. Nothing changed.")
+    }
+  }
+}
+
+public struct ExecutablePin: Codable, Equatable, Sendable {
+  public var requirement: String
+  public var identifier: String
+  public var team: String?
+  public var signer: String?
+  public var isInjectable: Bool
+  public var isTeamOnThisMac: Bool?
+
+  public init(
+    requirement: String, identifier: String, team: String?, signer: String?, isInjectable: Bool,
+    localTeams: Set<String>
+  ) {
+    self.requirement = requirement
+    self.identifier = identifier
+    self.team = team
+    self.signer = signer
+    self.isInjectable = isInjectable
+    isTeamOnThisMac = team.map(localTeams.contains) ?? false
+  }
+
+  public var summary: String {
+    "signed as \(identifier.debugDescription)\(signer.map { " by \($0.debugDescription)" } ?? ""), "
+      + (team.map { "team \($0)" } ?? "Apple")
+      + (isTeamOnThisMac == true ? "; warning: this Mac can sign as this team; an agent could have signed it" : "")
+      + (isInjectable ? "; warning: allows code injection; an agent could read typed text" : "")
+  }
+
+  public var shortSummary: String {
+    (team.map { "team \($0)" } ?? "Apple")
+      + (isTeamOnThisMac == true ? "; warning: this Mac can sign as this team" : "")
+      + (isInjectable ? "; warning: allows code injection" : "")
+  }
+}
+
+public let touchIDTextLimit = 400
+
+public struct AppGrant: Equatable, Sendable {
+  public let target: String
+  public let requirement: String
 }
 
 public struct Catalog: Codable, Equatable, Sendable {
@@ -110,7 +227,8 @@ public struct Catalog: Codable, Equatable, Sendable {
   }
 
   public static func validateApps(_ apps: [String]) throws {
-    try validate(apps, field: "apps", pattern: #"[A-Za-z0-9][A-Za-z0-9 ._-]*"#, length: 128)
+    try validate(
+      apps, field: "apps", pattern: #"[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}|(/[A-Za-z0-9 ._+@-]+)+"#, length: 1024)
   }
 
   public static func validatePatterns(_ patterns: [String]) throws {
@@ -119,6 +237,10 @@ public struct Catalog: Codable, Equatable, Sendable {
 
   public static func validateEnvName(_ name: String) throws {
     try validate([name], field: "env", pattern: #"[A-Z_][A-Z0-9_]*"#, length: 64)
+  }
+
+  public static func validateSigningIdentifier(_ identifier: String) throws {
+    try validate([identifier], field: "signing-identifier", pattern: #"[A-Za-z0-9._+-]+"#, length: 256)
   }
 
   public static func validatePlain(_ text: String, field: String) throws {

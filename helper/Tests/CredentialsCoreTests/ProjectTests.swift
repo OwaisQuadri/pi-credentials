@@ -132,7 +132,7 @@ import Testing
   #expect(grants == [Catalog.projectScope(member)])
   #expect(
     reasons == [
-      "store a new credential 'key': api-key; let agents use it in project \"Member\" (\(member)); repositories: /fixture/.git, /sibling/.git"
+      "store a new credential 'key': api-key; let agents use it in project \"Member\" (\(member)); repositories: this one and 1 more"
     ])
   let refused: [(String, String?)] = [
     (Catalog.projectScope(other), repository), (Catalog.globalScope, repository),

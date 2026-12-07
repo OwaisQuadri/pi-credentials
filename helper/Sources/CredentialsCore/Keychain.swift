@@ -2,7 +2,54 @@ import Foundation
 import LocalAuthentication
 import Security
 
+struct KeychainCalls: Sendable {
+  var copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  var add: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  var update: @Sendable (CFDictionary, CFDictionary) -> OSStatus
+  var delete: @Sendable (CFDictionary) -> OSStatus
+  var authenticateOwner: @Sendable (String) throws -> Void
+
+  init(
+    copyMatching: @escaping @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
+    add: @escaping @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
+    update: @escaping @Sendable (CFDictionary, CFDictionary) -> OSStatus,
+    delete: @escaping @Sendable (CFDictionary) -> OSStatus,
+    authenticateOwner: @escaping @Sendable (String) throws -> Void
+  ) {
+    self.copyMatching = copyMatching
+    self.add = add
+    self.update = update
+    self.delete = delete
+    self.authenticateOwner = authenticateOwner
+  }
+
+  static let system = KeychainCalls(
+    copyMatching: SecItemCopyMatching, add: SecItemAdd, update: SecItemUpdate, delete: SecItemDelete,
+    authenticateOwner: askOwner)
+
+  static func askOwner(reason: String) throws {
+    let context = LAContext()
+    var policyError: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
+      throw CredentialError(
+        "auth-unavailable", policyError?.localizedDescription ?? "Owner authentication is unavailable.")
+    }
+    let semaphore = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var outcome: Error?
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { isSuccess, error in
+      if !isSuccess { outcome = error ?? CredentialError("auth-denied", "Authentication failed.") }
+      semaphore.signal()
+    }
+    semaphore.wait()
+    if outcome != nil {
+      throw CredentialError("auth-denied", "Touch ID or password confirmation was not given.")
+    }
+  }
+}
+
 public enum Keychain {
+  @TaskLocal static var calls = KeychainCalls.system
+
   public static let catalogService = "pi-credentials.catalog"
   static let catalogAccount = "catalog"
   static let catalogStagingAccount = "catalog.next"
@@ -33,7 +80,7 @@ public enum Keychain {
     query[kSecReturnAttributes as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitAll
     var result: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    let status = calls.copyMatching(query as CFDictionary, &result)
     guard status == errSecSuccess, let items = result as? [[String: Any]] else {
       throw failure(status, "Find '\(service)'")
     }
@@ -50,7 +97,7 @@ public enum Keychain {
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var result: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    let status = calls.copyMatching(query as CFDictionary, &result)
     guard status == errSecSuccess, let data = result as? Data else {
       throw failure(status, "Read '\(service)'")
     }
@@ -58,14 +105,14 @@ public enum Keychain {
   }
 
   public static func delete(service: String, account: String) throws {
-    let status = SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+    let status = calls.delete(baseQuery(service: service, account: account) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
       throw failure(status, "Delete '\(service)'")
     }
   }
 
   public static func replaceValue(service: String, account: String, data: Data) throws {
-    let status = SecItemUpdate(
+    let status = calls.update(
       baseQuery(service: service, account: account) as CFDictionary,
       [kSecValueData as String: data] as CFDictionary)
     guard status == errSecSuccess else { throw failure(status, "Update '\(service)'") }
@@ -82,7 +129,7 @@ public enum Keychain {
     var query = baseQuery(service: service, account: account)
     for key in copiedAttributes { query[key] = attributes[key] }
     query[kSecValueData as String] = data
-    let status = SecItemAdd(query as CFDictionary, nil)
+    let status = calls.add(query as CFDictionary, nil)
     if status == errSecDuplicateItem {
       throw CredentialError(
         "keychain-exists",
@@ -96,7 +143,7 @@ public enum Keychain {
     query[kSecReturnAttributes as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var result: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    let status = calls.copyMatching(query as CFDictionary, &result)
     guard status == errSecSuccess, let attributes = result as? [String: Any] else {
       throw failure(status, "Inspect '\(service)'")
     }
@@ -209,21 +256,6 @@ public enum Keychain {
   }
 
   public static func authenticateOwner(reason: String) throws {
-    let context = LAContext()
-    var policyError: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
-      throw CredentialError(
-        "auth-unavailable", policyError?.localizedDescription ?? "Owner authentication is unavailable.")
-    }
-    let semaphore = DispatchSemaphore(value: 0)
-    nonisolated(unsafe) var outcome: Error?
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { isSuccess, error in
-      if !isSuccess { outcome = error ?? CredentialError("auth-denied", "Authentication failed.") }
-      semaphore.signal()
-    }
-    semaphore.wait()
-    if outcome != nil {
-      throw CredentialError("auth-denied", "Touch ID or password confirmation was not given.")
-    }
+    try calls.authenticateOwner(reason)
   }
 }
