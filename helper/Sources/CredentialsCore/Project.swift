@@ -45,7 +45,9 @@ extension Catalog {
   public func accessChangeReason(name: String, scope: String, isGranted: Bool) throws -> String {
     let credential = try credential(name)
     let target: String
-    if let id = projectID(forScope: scope), let project = projects[id] {
+    if let id = projectID(forScope: scope), let project = projects[id], credential.executablePins != nil {
+      target = "project \(project.name.debugDescription) (\(id)); repositories: \(project.repositories.count)"
+    } else if let id = projectID(forScope: scope), let project = projects[id] {
       target = project.target(id: id)
     } else if scope == Self.globalScope {
       target = "every project"

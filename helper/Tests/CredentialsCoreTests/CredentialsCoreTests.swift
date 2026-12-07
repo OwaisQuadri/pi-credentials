@@ -326,32 +326,47 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   let home = "/Users/\(String(repeating: "u", count: 11))"
   let path = "\(home)/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
   #expect(path.count == 87)
-  var credential = Credential(description: "Android emulator login", kind: .password, service: "s")
+  let description = "Android emulator shared test login"
+  var credential = Credential(description: description, kind: .password, service: "s")
   credential.apps = [path]
   credential.executablePins = [path: pin]
-  var catalog = Catalog()
-  catalog.credentials["android-test"] = credential
-  let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
-  let repository = "\(home)/Documents/GitHub/android-app/.git"
-  _ = try catalog.applyProjectChange(.membership(id: project, repository: repository, isAdded: true)) { _ in }
-  let scope = Catalog.projectScope(project)
+  let repositories = (1...5).map { "\(home)/Documents/GitHub/android-app-with-a-long-name-\($0)/.git" }
 
-  let change = credential.appsChange(from: Credential(description: "", kind: .password, service: "s")) ?? ""
-  var add = ""
-  _ = try catalog.authorizeAdd(
-    name: "android-test", summary: credential.summary(isPinInFull: false), scope: scope, repository: repository
-  ) { add = $0 }
-  let dialogs = [
-    "edit 'android-test': \(change)", add,
-    try catalog.accessChangeReason(name: "android-test", scope: scope, isGranted: true),
-  ]
-  #expect(dialogs[0].contains(pin.summary))
-  for dialog in dialogs.dropFirst() {
-    #expect(dialog.contains("(\(pin.shortSummary))") && dialog.contains(project))
+  for count in [1, 2, 5] {
+    var catalog = Catalog()
+    catalog.credentials["android-test"] = credential
+    let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
+    for repository in repositories.prefix(count) {
+      _ = try catalog.applyProjectChange(.membership(id: project, repository: repository, isAdded: true)) { _ in }
+    }
+    let scope = Catalog.projectScope(project)
+
+    let change = credential.appsChange(from: Credential(description: "", kind: .password, service: "s")) ?? ""
+    var add = ""
+    _ = try catalog.authorizeAdd(
+      name: "android-test", summary: credential.summary(isPinInFull: false), scope: scope,
+      repository: repositories[0]
+    ) { add = $0 }
+    let grant = try catalog.accessChangeReason(name: "android-test", scope: scope, isGranted: true)
+    #expect(change.contains(pin.summary))
+    #expect(grant.contains("repositories: \(count)"))
+    for dialog in [add, grant] {
+      #expect(dialog.contains("(\(pin.shortSummary))") && dialog.contains(project))
+    }
+    for dialog in ["edit 'android-test': \(change)", add, grant] {
+      #expect(throws: Never.self) { try credential.validateConfirmation(dialog) }
+    }
   }
-  for dialog in dialogs {
-    #expect(dialog.count <= touchIDTextLimit, "\(dialog.count): \(dialog)")
-  }
+
+  var catalog = Catalog()
+  var verbose = credential
+  verbose.description = String(repeating: "d", count: 256)
+  catalog.credentials["android-test"] = verbose
+  let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
+  let grant = try catalog.accessChangeReason(
+    name: "android-test", scope: Catalog.projectScope(project), isGranted: true)
+  let error = try #require(throws: CredentialError.self) { try verbose.validateConfirmation(grant) }
+  #expect(error.code == "confirmation-too-long" && error.description.contains("Shorten the credential description"))
 }
 
 @Test func signingIdentifierWithHiddenOrControlCharactersIsRefused() {

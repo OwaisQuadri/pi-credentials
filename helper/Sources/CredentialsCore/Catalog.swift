@@ -115,6 +115,15 @@ public struct Credential: Codable, Equatable, Sendable {
     guard let pin = executablePins?[app] else { return app }
     return "\(app) (\(isPinInFull ? pin.summary : pin.shortSummary))"
   }
+
+  public func validateConfirmation(_ reason: String) throws {
+    guard executablePins == nil || reason.count <= touchIDTextLimit else {
+      throw CredentialError(
+        "confirmation-too-long",
+        "The confirmation has \(reason.count) characters, but Touch ID can show only \(touchIDTextLimit). "
+          + "Shorten the credential description or the project name, or allow fewer or shorter executable paths. Nothing changed.")
+    }
+  }
 }
 
 public struct ExecutablePin: Codable, Equatable, Sendable {

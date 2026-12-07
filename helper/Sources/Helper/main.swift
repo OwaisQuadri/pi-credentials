@@ -185,12 +185,7 @@ func applyMetadata(_ input: Input, to credential: inout Credential) throws {
 }
 
 func authenticateOwner(showing credential: Credential, reason: String) throws {
-  guard credential.executablePins == nil || reason.count <= touchIDTextLimit else {
-    throw CredentialError(
-      "confirmation-too-long",
-      "The confirmation has \(reason.count) characters, but Touch ID can show only \(touchIDTextLimit). "
-        + "It lists the description, each pinned executable path, and each repository of a project grant. Nothing changed.")
-  }
+  try credential.validateConfirmation(reason)
   try Keychain.authenticateOwner(reason: reason)
 }
 
