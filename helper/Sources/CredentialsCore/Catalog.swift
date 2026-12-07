@@ -24,6 +24,7 @@ public struct Credential: Codable, Equatable, Sendable {
   public var account: String?
   public var hosts: [String]
   public var apps: [String]
+  public var executablePins: [String: String]?
   public var rotation: String?
   public var grants: [String]
   public var env: String?
@@ -48,6 +49,44 @@ public struct Credential: Codable, Equatable, Sendable {
     self.rotation = rotation
     self.grants = grants
   }
+
+  public func appGrant(name: String, app: String, bundleIdentifier: String?, executablePath: String?) throws
+    -> AppGrant
+  {
+    guard !apps.isEmpty else {
+      throw CredentialError(
+        "apps-required", "Typing needs an allowed-apps list. Ask the user to run: /cred edit \(name) and set apps.")
+    }
+    if let executablePath, apps.contains(executablePath) {
+      guard let requirement = executablePins?[executablePath] else {
+        throw CredentialError(
+          "app-unpinned",
+          "'\(executablePath)' has no pinned code signature. Ask the user to run: /cred edit \(name) apps, and save the apps again.")
+      }
+      return AppGrant(target: executablePath, requirement: requirement)
+    }
+    guard let bundleIdentifier, !bundleIdentifier.isEmpty else {
+      guard let executablePath else {
+        throw CredentialError(
+          "app-no-bundle-identifier", "'\(app)' has no bundle identifier and no executable path, so no allowed app can match it.")
+      }
+      throw CredentialError(
+        "app-no-bundle-identifier",
+        "'\(app)' (\(executablePath)) has no bundle identifier, so no allowed bundle identifier can match it. "
+          + "To allow it, ask the user to run: /cred edit \(name) apps, and add the executable path \(executablePath).")
+    }
+    guard apps.contains(where: { $0.caseInsensitiveCompare(bundleIdentifier) == .orderedSame }) else {
+      throw CredentialError(
+        "app-not-allowed", "'\(bundleIdentifier)' is not in the allowed apps: \(apps.joined(separator: ", ")).")
+    }
+    return AppGrant(
+      target: bundleIdentifier, requirement: "anchor apple generic and identifier \(bundleIdentifier.debugDescription)")
+  }
+}
+
+public struct AppGrant: Equatable, Sendable {
+  public let target: String
+  public let requirement: String
 }
 
 public struct Catalog: Codable, Equatable, Sendable {
@@ -110,7 +149,8 @@ public struct Catalog: Codable, Equatable, Sendable {
   }
 
   public static func validateApps(_ apps: [String]) throws {
-    try validate(apps, field: "apps", pattern: #"[A-Za-z0-9][A-Za-z0-9 ._-]*"#, length: 128)
+    try validate(
+      apps, field: "apps", pattern: #"[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}|(/[A-Za-z0-9 ._+@-]+)+"#, length: 1024)
   }
 
   public static func validatePatterns(_ patterns: [String]) throws {

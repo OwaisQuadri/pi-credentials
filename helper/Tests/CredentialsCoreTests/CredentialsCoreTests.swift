@@ -228,3 +228,47 @@ let catalog = Catalog(
   #expect(after.seen(ScanEntry.nameKey("anthropic", after.findings)) == 100)
   #expect(scanSignature(unreadable, unavailable: ["anthropic"]) != scanSignature(unreadable, unavailable: []))
 }
+
+let emulatorPath = "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
+let emulatorPin = #"identifier "qemu-system-aarch64" and anchor apple generic and certificate leaf[subject.OU] = TEAM"#
+
+func typingError(_ credential: Credential, bundleIdentifier: String?, executablePath: String?) -> CredentialError? {
+  do {
+    _ = try credential.appGrant(
+      name: "pin", app: "qemu-system-aarch64", bundleIdentifier: bundleIdentifier, executablePath: executablePath)
+    return nil
+  } catch let error as CredentialError {
+    return error
+  } catch {
+    return CredentialError("other", "")
+  }
+}
+
+@Test func processWithoutBundleIdentifierNamesItselfAndTheFix() {
+  let credential = Credential(description: "", kind: .password, service: "s", apps: ["com.apple.Terminal"])
+  let error = typingError(credential, bundleIdentifier: nil, executablePath: emulatorPath)
+  #expect(error?.code == "app-no-bundle-identifier")
+  #expect(
+    error?.description
+      == "'qemu-system-aarch64' (\(emulatorPath)) has no bundle identifier, so no allowed bundle identifier can match it. "
+      + "To allow it, ask the user to run: /cred edit pin apps, and add the executable path \(emulatorPath).")
+}
+
+@Test func executableGrantMatchesOnlyItsExactPathAndPinnedSignature() throws {
+  var credential = Credential(
+    description: "", kind: .password, service: "s", apps: ["com.apple.ScreenContinuity", emulatorPath])
+  #expect(typingError(credential, bundleIdentifier: nil, executablePath: emulatorPath)?.code == "app-unpinned")
+  credential.executablePins = [emulatorPath: emulatorPin]
+  let grant = try credential.appGrant(name: "pin", app: "qemu", bundleIdentifier: nil, executablePath: emulatorPath)
+  #expect(grant == AppGrant(target: emulatorPath, requirement: emulatorPin))
+  for path in ["/tmp/qemu-system-aarch64", emulatorPath.uppercased(), emulatorPath + "/"] {
+    #expect(typingError(credential, bundleIdentifier: nil, executablePath: path)?.code == "app-no-bundle-identifier")
+  }
+  let bundle = try credential.appGrant(
+    name: "pin", app: "iPhone Mirroring", bundleIdentifier: "COM.apple.screencontinuity", executablePath: "/x")
+  #expect(bundle.requirement == #"anchor apple generic and identifier "COM.apple.screencontinuity""#)
+  #expect((try? Catalog.validateApps(["com.apple.ScreenContinuity", emulatorPath])) != nil)
+  for apps in [["sdk/emulator/qemu"], ["/a] → [b"], ["/a,b"], ["/a//b"], ["/a\nb"]] {
+    #expect((try? Catalog.validateApps(apps)) == nil)
+  }
+}

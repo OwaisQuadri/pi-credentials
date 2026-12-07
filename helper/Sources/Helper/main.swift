@@ -169,7 +169,14 @@ func applyMetadata(_ input: Input, to credential: inout Credential) throws {
   }
   if let apps = input.apps {
     try Catalog.validateApps(apps)
-    credential.apps = apps
+    let resolved = apps.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).resolvingSymlinksInPath().path : $0 }
+    try Catalog.validateApps(resolved)
+    var pins: [String: String] = [:]
+    for path in resolved where path.hasPrefix("/") {
+      pins[path] = try credential.executablePins?[path] ?? designatedRequirement(atPath: path)
+    }
+    credential.apps = resolved
+    credential.executablePins = pins.isEmpty ? nil : pins
   }
   if let env = input.env {
     if !env.isEmpty { try Catalog.validateEnvName(env) }
@@ -191,7 +198,12 @@ func summary(_ credential: Credential) -> String {
   let hosts = credential.hosts.isEmpty ? "any host" : credential.hosts.joined(separator: ", ")
   let rotation = credential.rotation.map { "; rotation link \($0)" } ?? ""
   return "\(credential.kind.rawValue), \(credential.kind == .apiKey ? hosts : "no hosts"); "
-    + "\(credential.description.debugDescription)\(rotation)"
+    + "\(credential.description.debugDescription)\(rotation)\(pinSummary(credential))"
+}
+
+func pinSummary(_ credential: Credential) -> String {
+  (credential.executablePins ?? [:]).sorted { $0.key < $1.key }
+    .map { "; types into executable \($0.key) signed as \($0.value)" }.joined()
 }
 
 func run(_ command: String, _ input: Input) async throws {
@@ -334,7 +346,7 @@ func run(_ command: String, _ input: Input) async throws {
       changes.append("hosts [\(before.hosts.joined(separator: ", "))] → [\(credential.hosts.joined(separator: ", "))]" + (credential.hosts.isEmpty ? " (any host)" : ""))
     }
     if before.apps != credential.apps {
-      changes.append("apps [\(before.apps.joined(separator: ", "))] → [\(credential.apps.joined(separator: ", "))]")
+      changes.append("apps [\(before.apps.joined(separator: ", "))] → [\(credential.apps.joined(separator: ", "))]\(pinSummary(credential))")
     }
     if before.description != credential.description {
       changes.append("description → \(credential.description.debugDescription)")

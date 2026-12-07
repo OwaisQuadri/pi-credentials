@@ -335,17 +335,35 @@ func describeCommand(_ command: [String]) -> String {
   }.joined(separator: " ")
 }
 
-func isAppleSigned(_ pid: pid_t, identifier: String) -> Bool {
+func isSigned(_ pid: pid_t, requirement text: String) -> Bool {
   var code: SecCode?
   let attributes = [kSecGuestAttributePid: pid] as CFDictionary
   guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else {
     return false
   }
   var requirement: SecRequirement?
-  let text = "anchor apple generic and identifier \(identifier.debugDescription)"
   guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess
   else { return false }
   return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+}
+
+func designatedRequirement(atPath path: String) throws -> String {
+  var isDirectory: ObjCBool = false
+  guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+    throw CredentialError("invalid-apps", "'\(path)' is not an existing executable file.")
+  }
+  var code: SecStaticCode?
+  var requirement: SecRequirement?
+  var text: CFString?
+  let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures)
+  guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
+    SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess,
+    SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess, let requirement,
+    SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text
+  else {
+    throw CredentialError("app-unsigned", "'\(path)' has no valid code signature, so it cannot be pinned.")
+  }
+  return text as String
 }
 
 func frontmostPid() -> pid_t? {
@@ -379,17 +397,12 @@ func typeValue(
   guard matches.count == 1 else {
     throw CredentialError("app-ambiguous", "\(matches.count) running apps match '\(app)'. Use a bundle identifier.")
   }
-  let identity = target.bundleIdentifier ?? ""
-  guard !credential.apps.isEmpty else {
-    throw CredentialError(
-      "apps-required", "Typing needs an allowed-apps list. Ask the user to run: /cred edit \(name) and set apps.")
-  }
-  guard credential.apps.contains(where: { $0.caseInsensitiveCompare(identity) == .orderedSame }) else {
-    throw CredentialError(
-      "app-not-allowed", "'\(identity)' is not in the allowed apps: \(credential.apps.joined(separator: ", ")).")
-  }
-  guard isAppleSigned(target.processIdentifier, identifier: identity) else {
-    throw CredentialError("app-unsigned", "'\(identity)' does not have a valid Apple-issued signature.")
+  let grant = try credential.appGrant(
+    name: name, app: app, bundleIdentifier: target.bundleIdentifier,
+    executablePath: target.executableURL?.resolvingSymlinksInPath().path)
+  let identity = grant.target
+  guard isSigned(target.processIdentifier, requirement: grant.requirement) else {
+    throw CredentialError("app-unsigned", "'\(identity)' does not satisfy its required code signature: \(grant.requirement)")
   }
   if isActivating {
     target.activate()
@@ -429,7 +442,7 @@ func typeValue(
     try post(CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true))
     try post(CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false))
   }
-  return identity.isEmpty ? (target.localizedName ?? app) : identity
+  return identity
 }
 
 let envKinds: Set<Kind> = [.apiKey, .appPassword]
