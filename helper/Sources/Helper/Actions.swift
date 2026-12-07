@@ -352,6 +352,10 @@ let injectionEntitlements = [
   "com.apple.security.cs.allow-dyld-environment-variables",
 ]
 
+enum Signing {
+  @TaskLocal static var pin: @Sendable (String) throws -> ExecutablePin = executablePin(atPath:)
+}
+
 func executablePin(atPath path: String) throws -> ExecutablePin {
   var isDirectory: ObjCBool = false
   guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {

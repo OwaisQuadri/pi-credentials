@@ -12,5 +12,7 @@ let package = Package(
     .testTarget(
       name: "CredentialsCoreTests", dependencies: ["CredentialsCore"],
       path: "helper/Tests/CredentialsCoreTests"),
+    .testTarget(
+      name: "HelperTests", dependencies: ["Helper", "CredentialsCore"], path: "helper/Tests/HelperTests"),
   ]
 )

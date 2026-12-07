@@ -167,7 +167,7 @@ func applyMetadata(_ input: Input, to credential: inout Credential) throws {
     try Catalog.validateHosts(lowered)
     credential.hosts = lowered
   }
-  if let apps = input.apps { try credential.setApps(apps, pin: executablePin) }
+  if let apps = input.apps { try credential.setApps(apps, pin: Signing.pin) }
   if let env = input.env {
     if !env.isEmpty { try Catalog.validateEnvName(env) }
     credential.env = env.isEmpty ? nil : env
