@@ -297,7 +297,7 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
     "\(binary) (signed as \"qemu-system-aarch64\" by \"Developer ID Application: Google LLC (TEAM)\", team TEAM; "
     + "warning: allows code injection; an agent could read typed text)"
   #expect(credential.appsChange(from: before) == "apps → [com.apple.ScreenContinuity, \(shown)]")
-  #expect(credential.summary == "password, no hosts; \"test\"; types into \(shown)")
+  #expect(credential.summary(isPinInFull: true) == "password, no hosts; \"test\"; types into \(shown)")
 
   let saved = credential
   try credential.setApps([binary]) { _ in throw CredentialError("repinned", "") }
@@ -309,7 +309,7 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   #expect(credential.appsChange(from: unpinned) == "apps → [\(shown)]")
 }
 
-@Test func pinOfATeamThatThisMacCanSignAsWarnsAndStillFitsTouchID() {
+@Test func pinOfATeamThatThisMacCanSignAsWarnsAndStillFitsTouchID() throws {
   let team = "ABCDE12345"
   let pin = ExecutablePin(
     requirement: "", identifier: "qemu-system-aarch64", team: team,
@@ -319,10 +319,38 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
       == "signed as \"qemu-system-aarch64\" by \"Developer ID Application: Google LLC (\(team))\", team \(team); "
       + "warning: this Mac can sign as this team; an agent could have signed it; "
       + "warning: allows code injection; an agent could read typed text")
-  let path = "/Users/\(String(repeating: "u", count: 20))/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
-  var credential = Credential(description: "", kind: .password, service: "s")
+  #expect(
+    pin.shortSummary
+      == "team \(team); warning: this Mac can sign as this team; warning: allows code injection")
+
+  let home = "/Users/\(String(repeating: "u", count: 11))"
+  let path = "\(home)/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
+  #expect(path.count == 87)
+  var credential = Credential(description: "Android emulator login", kind: .password, service: "s")
   credential.apps = [path]
   credential.executablePins = [path: pin]
+  var catalog = Catalog()
+  catalog.credentials["android-test"] = credential
+  let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
+  let repository = "\(home)/Documents/GitHub/android-app/.git"
+  _ = try catalog.applyProjectChange(.membership(id: project, repository: repository, isAdded: true)) { _ in }
+  let scope = Catalog.projectScope(project)
+
   let change = credential.appsChange(from: Credential(description: "", kind: .password, service: "s")) ?? ""
-  #expect("edit 'android-test': \(change)".count <= touchIDTextLimit)
+  var add = ""
+  _ = try catalog.authorizeAdd(
+    name: "android-test", summary: credential.summary(isPinInFull: false), scope: scope, repository: repository
+  ) { add = $0 }
+  let dialogs = [
+    "edit 'android-test': \(change)", add,
+    try catalog.accessChangeReason(name: "android-test", scope: scope, isGranted: true),
+  ]
+  #expect(dialogs[0].contains(pin.summary))
+  for dialog in dialogs.dropFirst() {
+    #expect(dialog.contains("(\(pin.shortSummary))") && dialog.contains(project))
+  }
+  for dialog in dialogs {
+    #expect(dialog.count <= touchIDTextLimit, "\(dialog.count): \(dialog)")
+  }
 }
+

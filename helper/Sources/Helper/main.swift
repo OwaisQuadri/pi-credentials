@@ -188,7 +188,8 @@ func authenticateOwner(showing credential: Credential, reason: String) throws {
   guard credential.executablePins == nil || reason.count <= touchIDTextLimit else {
     throw CredentialError(
       "confirmation-too-long",
-      "The confirmation with the executable pins is too long to show in full. Shorten the description or allow fewer executable paths.")
+      "The confirmation has \(reason.count) characters, but Touch ID can show only \(touchIDTextLimit). "
+        + "It lists the description, each pinned executable path, and each repository of a project grant. Nothing changed.")
   }
   try Keychain.authenticateOwner(reason: reason)
 }
@@ -293,7 +294,7 @@ func run(_ command: String, _ input: Input) async throws {
       }
       try authenticateOwner(
         showing: credential,
-        reason: "take over Keychain item \(service.debugDescription) (account \(account.debugDescription)) as '\(name)': \(credential.summary)")
+        reason: "take over Keychain item \(service.debugDescription) (account \(account.debugDescription)) as '\(name)': \(credential.summary(isPinInFull: true))")
       try Keychain.adopt(service: service, account: account)
       credential.service = service
       credential.account = account
@@ -307,7 +308,7 @@ func run(_ command: String, _ input: Input) async throws {
       credential.service = input.service ?? "pi-credentials/\(name)"
       credential.account = name
       credential.grants = try catalog.authorizeAdd(
-        name: name, summary: credential.summary, scope: input.scope, repository: repository,
+        name: name, summary: credential.summary(isPinInFull: false), scope: input.scope, repository: repository,
         authenticateOwner: { [credential] in try authenticateOwner(showing: credential, reason: $0) })
       do {
         try Keychain.add(service: credential.service, account: name, data: Data(value.utf8))
@@ -328,7 +329,7 @@ func run(_ command: String, _ input: Input) async throws {
     try applyMetadata(input, to: &credential)
     var changes: [String] = []
     if before.kind != credential.kind {
-      changes.append("kind \(before.kind.rawValue) → \(credential.kind.rawValue) (now \(credential.summary))")
+      changes.append("kind \(before.kind.rawValue) → \(credential.kind.rawValue) (now \(credential.summary(isPinInFull: false)))")
     }
     if before.hosts != credential.hosts {
       changes.append("hosts [\(before.hosts.joined(separator: ", "))] → [\(credential.hosts.joined(separator: ", "))]" + (credential.hosts.isEmpty ? " (any host)" : ""))
@@ -371,22 +372,9 @@ func run(_ command: String, _ input: Input) async throws {
   case "grant", "revoke":
     let name = try required(input.name, "name")
     let scope = try required(input.scope, "scope")
+    let reason = try catalog.accessChangeReason(name: name, scope: scope, isGranted: command == "grant")
     var credential = try catalog.credential(name)
-    let projectID = catalog.projectID(forScope: scope)
-    guard scope == Catalog.globalScope || catalog.groups[scope] != nil || projectID != nil else {
-      throw CredentialError("unknown-scope", "Use 'global', a defined group, or project:<identifier> from /project list.")
-    }
-    let target: String
-    if let projectID, let project = catalog.projects[projectID] {
-      target = project.target(id: projectID)
-    } else {
-      target = scope == Catalog.globalScope
-        ? "every project"
-        : "project group '\(scope)' (\(catalog.groups[scope, default: []].joined(separator: ", ")))"
-    }
-    try authenticateOwner(
-      showing: credential,
-      reason: command == "grant" ? "let agents use '\(name)' in \(target): \(credential.summary)" : "stop agents using '\(name)' in \(target)")
+    try authenticateOwner(showing: credential, reason: reason)
     credential.grants.removeAll { $0 == scope }
     if command == "grant" { credential.grants.append(scope) }
     catalog.credentials[name] = credential

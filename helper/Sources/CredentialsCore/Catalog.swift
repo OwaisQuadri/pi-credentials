@@ -95,10 +95,11 @@ public struct Credential: Codable, Equatable, Sendable {
     executablePins = pins.isEmpty ? nil : pins
   }
 
-  public var summary: String {
+  public func summary(isPinInFull: Bool) -> String {
     let hostText = hosts.isEmpty ? "any host" : hosts.joined(separator: ", ")
     let rotationText = rotation.map { "; rotation link \($0)" } ?? ""
-    let pinText = apps.filter { executablePins?[$0] != nil }.map { "; types into \(appEntry($0))" }.joined()
+    let pinText = apps.filter { executablePins?[$0] != nil }
+      .map { "; types into \(appEntry($0, isPinInFull: isPinInFull))" }.joined()
     return "\(kind.rawValue), \(kind == .apiKey ? hostText : "no hosts"); "
       + "\(description.debugDescription)\(rotationText)\(pinText)"
   }
@@ -106,13 +107,13 @@ public struct Credential: Codable, Equatable, Sendable {
   public func appsChange(from before: Credential) -> String? {
     guard before.apps != apps || before.executablePins != executablePins else { return nil }
     let removed = before.apps.filter { !apps.contains($0) }
-    return "apps → [\(apps.map(appEntry).joined(separator: ", "))]"
+    return "apps → [\(apps.map { appEntry($0, isPinInFull: true) }.joined(separator: ", "))]"
       + (removed.isEmpty ? "" : " (removed \(removed.joined(separator: ", ")))")
   }
 
-  func appEntry(_ app: String) -> String {
+  func appEntry(_ app: String, isPinInFull: Bool) -> String {
     guard let pin = executablePins?[app] else { return app }
-    return "\(app) (\(pin.summary))"
+    return "\(app) (\(isPinInFull ? pin.summary : pin.shortSummary))"
   }
 }
 
@@ -141,6 +142,12 @@ public struct ExecutablePin: Codable, Equatable, Sendable {
       + (team.map { "team \($0)" } ?? "Apple")
       + (isTeamOnThisMac == true ? "; warning: this Mac can sign as this team; an agent could have signed it" : "")
       + (isInjectable ? "; warning: allows code injection; an agent could read typed text" : "")
+  }
+
+  public var shortSummary: String {
+    (team.map { "team \($0)" } ?? "Apple")
+      + (isTeamOnThisMac == true ? "; warning: this Mac can sign as this team" : "")
+      + (isInjectable ? "; warning: allows code injection" : "")
   }
 }
 

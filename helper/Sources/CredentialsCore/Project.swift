@@ -42,6 +42,23 @@ extension Catalog {
     return projects.keys.sorted().filter { projects[$0]!.repositories.contains(repository) }
   }
 
+  public func accessChangeReason(name: String, scope: String, isGranted: Bool) throws -> String {
+    let credential = try credential(name)
+    let target: String
+    if let id = projectID(forScope: scope), let project = projects[id] {
+      target = project.target(id: id)
+    } else if scope == Self.globalScope {
+      target = "every project"
+    } else if let patterns = groups[scope] {
+      target = "project group '\(scope)' (\(patterns.joined(separator: ", ")))"
+    } else {
+      throw CredentialError("unknown-scope", "Use 'global', a defined group, or project:<identifier> from /project list.")
+    }
+    return isGranted
+      ? "let agents use '\(name)' in \(target): \(credential.summary(isPinInFull: false))"
+      : "stop agents using '\(name)' in \(target)"
+  }
+
   public func authorizeAdd(
     name: String, summary: String, scope: String?, repository: String?,
     authenticateOwner: (String) throws -> Void
@@ -55,7 +72,9 @@ extension Catalog {
           "invalid-add-scope",
           "A new credential can be granted only to a project that includes this repository. Nothing was stored. Use /cred grant after storing it.")
       }
-      reason += "; let agents use it in \(project.target(id: id))"
+      let others = project.repositories.count - 1
+      reason += "; let agents use it in project \(project.name.debugDescription) (\(id)); repositories: this one"
+        + (others > 0 ? " and \(others) more" : "")
     }
     try authenticateOwner(reason)
     return scope.map { [$0] } ?? []
