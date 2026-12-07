@@ -230,6 +230,10 @@ public struct Catalog: Codable, Equatable, Sendable {
     try validate([name], field: "env", pattern: #"[A-Z_][A-Z0-9_]*"#, length: 64)
   }
 
+  public static func validateSigningIdentifier(_ identifier: String) throws {
+    try validate([identifier], field: "signing-identifier", pattern: #"[A-Za-z0-9._-]+"#, length: 256)
+  }
+
   public static func validatePlain(_ text: String, field: String) throws {
     guard text.unicodeScalars.count <= 256, !text.unicodeScalars.contains(where: {
         CharacterSet.controlCharacters.union(.newlines).contains($0)

@@ -376,6 +376,7 @@ func executablePin(atPath path: String) throws -> ExecutablePin {
   else {
     throw CredentialError("app-unsigned", "'\(path)' has no valid code signature, so it cannot be pinned.")
   }
+  try Catalog.validateSigningIdentifier(identifier)
   guard SecStaticCodeCheckValidity(code, flags, anchor) == errSecSuccess else {
     throw CredentialError(
       "app-unanchored",

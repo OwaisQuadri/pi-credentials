@@ -354,3 +354,10 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   }
 }
 
+@Test func signingIdentifierWithHiddenOrControlCharactersIsRefused() {
+  #expect((try? Catalog.validateSigningIdentifier("qemu-system-aarch64")) != nil)
+  #expect((try? Catalog.validateSigningIdentifier("com.example.App_2")) != nil)
+  for identifier in ["a\u{202E}b", "a\u{200B}b", "a\u{7}b", "a b", ""] {
+    #expect((try? Catalog.validateSigningIdentifier(identifier)) == nil)
+  }
+}
