@@ -120,20 +120,31 @@ public struct ExecutablePin: Codable, Equatable, Sendable {
   public var requirement: String
   public var identifier: String
   public var team: String?
+  public var signer: String?
   public var isInjectable: Bool
+  public var isTeamOnThisMac: Bool?
 
-  public init(requirement: String, identifier: String, team: String?, isInjectable: Bool) {
+  public init(
+    requirement: String, identifier: String, team: String?, signer: String?, isInjectable: Bool,
+    localTeams: Set<String>
+  ) {
     self.requirement = requirement
     self.identifier = identifier
     self.team = team
+    self.signer = signer
     self.isInjectable = isInjectable
+    isTeamOnThisMac = team.map(localTeams.contains) ?? false
   }
 
   public var summary: String {
-    "signed as \(identifier.debugDescription), \(team.map { "team \($0)" } ?? "Apple")"
+    "signed as \(identifier.debugDescription)\(signer.map { " by \($0.debugDescription)" } ?? ""), "
+      + (team.map { "team \($0)" } ?? "Apple")
+      + (isTeamOnThisMac == true ? "; warning: this Mac can sign as this team; an agent could have signed it" : "")
       + (isInjectable ? "; warning: allows code injection; an agent could read typed text" : "")
   }
 }
+
+public let touchIDTextLimit = 400
 
 public struct AppGrant: Equatable, Sendable {
   public let target: String

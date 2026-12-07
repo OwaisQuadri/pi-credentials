@@ -184,8 +184,6 @@ func applyMetadata(_ input: Input, to credential: inout Credential) throws {
   }
 }
 
-let touchIDTextLimit = 400
-
 func authenticateOwner(showing credential: Credential, reason: String) throws {
   guard credential.executablePins == nil || reason.count <= touchIDTextLimit else {
     throw CredentialError(

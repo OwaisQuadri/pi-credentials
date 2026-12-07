@@ -232,7 +232,8 @@ let catalog = Catalog(
 let emulatorPath = "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
 let emulatorPin = ExecutablePin(
   requirement: #"(identifier "qemu-system-aarch64" and certificate leaf[subject.OU] = TEAM) and anchor apple generic"#,
-  identifier: "qemu-system-aarch64", team: "TEAM", isInjectable: true)
+  identifier: "qemu-system-aarch64", team: "TEAM", signer: "Developer ID Application: Google LLC (TEAM)",
+  isInjectable: true, localTeams: ["OTHER"])
 
 func typingError(_ credential: Credential, bundleIdentifier: String?, executablePath: String?) -> CredentialError? {
   do {
@@ -292,7 +293,9 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   }
   #expect(credential.apps == ["com.apple.ScreenContinuity", binary])
   #expect(pinned == [binary])
-  let shown = "\(binary) (signed as \"qemu-system-aarch64\", team TEAM; warning: allows code injection; an agent could read typed text)"
+  let shown =
+    "\(binary) (signed as \"qemu-system-aarch64\" by \"Developer ID Application: Google LLC (TEAM)\", team TEAM; "
+    + "warning: allows code injection; an agent could read typed text)"
   #expect(credential.appsChange(from: before) == "apps → [com.apple.ScreenContinuity, \(shown)]")
   #expect(credential.summary == "password, no hosts; \"test\"; types into \(shown)")
 
@@ -304,4 +307,22 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   var unpinned = credential
   unpinned.executablePins = nil
   #expect(credential.appsChange(from: unpinned) == "apps → [\(shown)]")
+}
+
+@Test func pinOfATeamThatThisMacCanSignAsWarnsAndStillFitsTouchID() {
+  let team = "ABCDE12345"
+  let pin = ExecutablePin(
+    requirement: "", identifier: "qemu-system-aarch64", team: team,
+    signer: "Developer ID Application: Google LLC (\(team))", isInjectable: true, localTeams: [team])
+  #expect(
+    pin.summary
+      == "signed as \"qemu-system-aarch64\" by \"Developer ID Application: Google LLC (\(team))\", team \(team); "
+      + "warning: this Mac can sign as this team; an agent could have signed it; "
+      + "warning: allows code injection; an agent could read typed text")
+  let path = "/Users/\(String(repeating: "u", count: 20))/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
+  var credential = Credential(description: "", kind: .password, service: "s")
+  credential.apps = [path]
+  credential.executablePins = [path: pin]
+  let change = credential.appsChange(from: Credential(description: "", kind: .password, service: "s")) ?? ""
+  #expect("edit 'android-test': \(change)".count <= touchIDTextLimit)
 }

@@ -387,9 +387,45 @@ func executablePin(atPath path: String) throws -> ExecutablePin {
   let isInjectable =
     !signatureFlags.contains(.runtime)
     || injectionEntitlements.contains { entitlements[$0] as? Bool == true }
+  var signer: CFString?
+  guard let leaf = (information[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first,
+    SecCertificateCopyCommonName(leaf, &signer) == errSecSuccess, let signer,
+    (try? Catalog.validatePlain(signer as String, field: "signer")) != nil
+  else {
+    throw CredentialError(
+      "app-unsigned", "'\(path)' has no plain signing certificate name to show, so it cannot be pinned.")
+  }
   return ExecutablePin(
     requirement: "(\(text as String)) and anchor apple generic", identifier: identifier,
-    team: information[kSecCodeInfoTeamIdentifier as String] as? String, isInjectable: isInjectable)
+    team: information[kSecCodeInfoTeamIdentifier as String] as? String, signer: signer as String,
+    isInjectable: isInjectable, localTeams: try localSigningTeams())
+}
+
+func localSigningTeams() throws -> Set<String> {
+  let query: [CFString: Any] = [kSecClass: kSecClassIdentity, kSecMatchLimit: kSecMatchLimitAll, kSecReturnRef: true]
+  var result: CFTypeRef?
+  let status = SecItemCopyMatching(query as CFDictionary, &result)
+  guard status != errSecItemNotFound else { return [] }
+  guard status == errSecSuccess, let identities = result as? [SecIdentity] else {
+    throw CredentialError(
+      "keychain-identities", "Cannot list the signing identities on this Mac (status \(status)), so the pin cannot be checked.")
+  }
+  var teams: Set<String> = []
+  for identity in identities {
+    var certificate: SecCertificate?
+    guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate,
+      let values = SecCertificateCopyValues(certificate, [kSecOIDX509V1SubjectName] as CFArray, nil) as? [String: Any],
+      let subject = values[kSecOIDX509V1SubjectName as String] as? [String: Any],
+      let fields = subject[kSecPropertyKeyValue as String] as? [[String: Any]]
+    else {
+      throw CredentialError(
+        "keychain-identities", "Cannot read a signing certificate on this Mac, so the pin cannot be checked.")
+    }
+    for field in fields where field[kSecPropertyKeyLabel as String] as? String == kSecOIDOrganizationalUnitName as String {
+      if let team = field[kSecPropertyKeyValue as String] as? String { teams.insert(team) }
+    }
+  }
+  return teams
 }
 
 func frontmostPid() -> pid_t? {
