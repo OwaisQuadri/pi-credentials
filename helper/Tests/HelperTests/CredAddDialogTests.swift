@@ -113,19 +113,24 @@ struct Fixture {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       .resolvingSymlinksInPath()
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let git = Process()
-    git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-    git.arguments = ["init", "-q", directory.path]
-    git.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-    try git.run()
-    git.waitUntilExit()
-    var catalog = Catalog(credentials: credentials)
-    let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
-    for repository in [try Repository.identity(at: directory.path), "/Users/exampleuser/Documents/GitHub/android-app/.git"] {
-      _ = try catalog.applyProjectChange(.membership(id: project, repository: repository, isAdded: true)) { _ in }
+    do {
+      let git = Process()
+      git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+      git.arguments = ["init", "-q", directory.path]
+      git.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+      try git.run()
+      git.waitUntilExit()
+      var catalog = Catalog(credentials: credentials)
+      let project = try catalog.applyProjectChange(.create(name: "Android")) { _ in }
+      for repository in [try Repository.identity(at: directory.path), "/Users/exampleuser/Documents/GitHub/android-app/.git"] {
+        _ = try catalog.applyProjectChange(.membership(id: project, repository: repository, isAdded: true)) { _ in }
+      }
+      self.project = project
+      try Keychain.$calls.withValue(keychain.calls) { try Keychain.saveCatalog(catalog) }
+    } catch {
+      try? FileManager.default.removeItem(at: directory)
+      throw error
     }
-    self.project = project
-    try Keychain.$calls.withValue(keychain.calls) { try Keychain.saveCatalog(catalog) }
   }
 
   func run(_ command: String, _ request: [String: Any]) async throws {
