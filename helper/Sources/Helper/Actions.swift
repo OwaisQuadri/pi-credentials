@@ -347,7 +347,12 @@ func isSigned(_ pid: pid_t, requirement text: String) -> Bool {
   return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
 }
 
-func designatedRequirement(atPath path: String) throws -> String {
+let injectionEntitlements = [
+  "com.apple.security.get-task-allow", "com.apple.security.cs.disable-library-validation",
+  "com.apple.security.cs.allow-dyld-environment-variables",
+]
+
+func executablePin(atPath path: String) throws -> ExecutablePin {
   var isDirectory: ObjCBool = false
   guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
     throw CredentialError("invalid-apps", "'\(path)' is not an existing executable file.")
@@ -355,15 +360,36 @@ func designatedRequirement(atPath path: String) throws -> String {
   var code: SecStaticCode?
   var requirement: SecRequirement?
   var text: CFString?
+  var anchor: SecRequirement?
+  var information: CFDictionary?
   let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures)
   guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
     SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess,
     SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess, let requirement,
-    SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text
+    SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text,
+    SecRequirementCreateWithString("anchor apple generic" as CFString, [], &anchor) == errSecSuccess,
+    SecCodeCopySigningInformation(
+      code, SecCSFlags(rawValue: kSecCSSigningInformation | kSecCSRequirementInformation), &information)
+      == errSecSuccess,
+    let information = information as? [String: Any],
+    let identifier = information[kSecCodeInfoIdentifier as String] as? String
   else {
     throw CredentialError("app-unsigned", "'\(path)' has no valid code signature, so it cannot be pinned.")
   }
-  return text as String
+  guard SecStaticCodeCheckValidity(code, flags, anchor) == errSecSuccess else {
+    throw CredentialError(
+      "app-unanchored",
+      "'\(path)' is ad hoc signed or signed with a certificate that Apple did not issue. "
+        + "Any local program can make such a signature, so it cannot be pinned.")
+  }
+  let signatureFlags = (information[kSecCodeInfoFlags as String] as? UInt32).map(SecCodeSignatureFlags.init) ?? []
+  let entitlements = information[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]
+  let isInjectable =
+    !signatureFlags.contains(.runtime)
+    || injectionEntitlements.contains { entitlements[$0] as? Bool == true }
+  return ExecutablePin(
+    requirement: "(\(text as String)) and anchor apple generic", identifier: identifier,
+    team: information[kSecCodeInfoTeamIdentifier as String] as? String, isInjectable: isInjectable)
 }
 
 func frontmostPid() -> pid_t? {

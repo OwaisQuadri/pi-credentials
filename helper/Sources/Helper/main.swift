@@ -167,17 +167,7 @@ func applyMetadata(_ input: Input, to credential: inout Credential) throws {
     try Catalog.validateHosts(lowered)
     credential.hosts = lowered
   }
-  if let apps = input.apps {
-    try Catalog.validateApps(apps)
-    let resolved = apps.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).resolvingSymlinksInPath().path : $0 }
-    try Catalog.validateApps(resolved)
-    var pins: [String: String] = [:]
-    for path in resolved where path.hasPrefix("/") {
-      pins[path] = try credential.executablePins?[path] ?? designatedRequirement(atPath: path)
-    }
-    credential.apps = resolved
-    credential.executablePins = pins.isEmpty ? nil : pins
-  }
+  if let apps = input.apps { try credential.setApps(apps, pin: executablePin) }
   if let env = input.env {
     if !env.isEmpty { try Catalog.validateEnvName(env) }
     credential.env = env.isEmpty ? nil : env
@@ -194,16 +184,15 @@ func applyMetadata(_ input: Input, to credential: inout Credential) throws {
   }
 }
 
-func summary(_ credential: Credential) -> String {
-  let hosts = credential.hosts.isEmpty ? "any host" : credential.hosts.joined(separator: ", ")
-  let rotation = credential.rotation.map { "; rotation link \($0)" } ?? ""
-  return "\(credential.kind.rawValue), \(credential.kind == .apiKey ? hosts : "no hosts"); "
-    + "\(credential.description.debugDescription)\(rotation)\(pinSummary(credential))"
-}
+let touchIDTextLimit = 400
 
-func pinSummary(_ credential: Credential) -> String {
-  (credential.executablePins ?? [:]).sorted { $0.key < $1.key }
-    .map { "; types into executable \($0.key) signed as \($0.value)" }.joined()
+func authenticateOwner(showing credential: Credential, reason: String) throws {
+  guard credential.executablePins == nil || reason.count <= touchIDTextLimit else {
+    throw CredentialError(
+      "confirmation-too-long",
+      "The confirmation with the executable pins is too long to show in full. Shorten the description or allow fewer executable paths.")
+  }
+  try Keychain.authenticateOwner(reason: reason)
 }
 
 func run(_ command: String, _ input: Input) async throws {
@@ -304,8 +293,9 @@ func run(_ command: String, _ input: Input) async throws {
         throw CredentialError(
           "exists", "Keychain item \(service.debugDescription) is already registered as '\(owner.key)'.")
       }
-      try Keychain.authenticateOwner(
-        reason: "take over Keychain item \(service.debugDescription) (account \(account.debugDescription)) as '\(name)': \(summary(credential))")
+      try authenticateOwner(
+        showing: credential,
+        reason: "take over Keychain item \(service.debugDescription) (account \(account.debugDescription)) as '\(name)': \(credential.summary)")
       try Keychain.adopt(service: service, account: account)
       credential.service = service
       credential.account = account
@@ -319,8 +309,8 @@ func run(_ command: String, _ input: Input) async throws {
       credential.service = input.service ?? "pi-credentials/\(name)"
       credential.account = name
       credential.grants = try catalog.authorizeAdd(
-        name: name, summary: summary(credential), scope: input.scope, repository: repository,
-        authenticateOwner: Keychain.authenticateOwner)
+        name: name, summary: credential.summary, scope: input.scope, repository: repository,
+        authenticateOwner: { [credential] in try authenticateOwner(showing: credential, reason: $0) })
       do {
         try Keychain.add(service: credential.service, account: name, data: Data(value.utf8))
       } catch let error as CredentialError where error.code == "keychain-exists" {
@@ -340,14 +330,12 @@ func run(_ command: String, _ input: Input) async throws {
     try applyMetadata(input, to: &credential)
     var changes: [String] = []
     if before.kind != credential.kind {
-      changes.append("kind \(before.kind.rawValue) → \(credential.kind.rawValue) (now \(summary(credential)))")
+      changes.append("kind \(before.kind.rawValue) → \(credential.kind.rawValue) (now \(credential.summary))")
     }
     if before.hosts != credential.hosts {
       changes.append("hosts [\(before.hosts.joined(separator: ", "))] → [\(credential.hosts.joined(separator: ", "))]" + (credential.hosts.isEmpty ? " (any host)" : ""))
     }
-    if before.apps != credential.apps {
-      changes.append("apps [\(before.apps.joined(separator: ", "))] → [\(credential.apps.joined(separator: ", "))]\(pinSummary(credential))")
-    }
+    if let appsChange = credential.appsChange(from: before) { changes.append(appsChange) }
     if before.description != credential.description {
       changes.append("description → \(credential.description.debugDescription)")
     }
@@ -361,8 +349,8 @@ func run(_ command: String, _ input: Input) async throws {
       guard !value.isEmpty else { throw CredentialError("missing-field", "Provide a value.") }
       changes.append("new value, which counts as a rotation and clears its old leak warnings")
     }
-    try Keychain.authenticateOwner(
-      reason: "edit '\(name)': \(changes.isEmpty ? "no changes" : changes.joined(separator: "; "))")
+    try authenticateOwner(
+      showing: credential, reason: "edit '\(name)': \(changes.isEmpty ? "no changes" : changes.joined(separator: "; "))")
     if let value = input.value {
       let account = try credential.account ?? Keychain.resolveAccount(service: credential.service, account: nil)
       try Keychain.replaceValue(service: credential.service, account: account, data: Data(value.utf8))
@@ -398,8 +386,9 @@ func run(_ command: String, _ input: Input) async throws {
         ? "every project"
         : "project group '\(scope)' (\(catalog.groups[scope, default: []].joined(separator: ", ")))"
     }
-    try Keychain.authenticateOwner(
-      reason: command == "grant" ? "let agents use '\(name)' in \(target): \(summary(credential))" : "stop agents using '\(name)' in \(target)")
+    try authenticateOwner(
+      showing: credential,
+      reason: command == "grant" ? "let agents use '\(name)' in \(target): \(credential.summary)" : "stop agents using '\(name)' in \(target)")
     credential.grants.removeAll { $0 == scope }
     if command == "grant" { credential.grants.append(scope) }
     catalog.credentials[name] = credential
@@ -529,7 +518,7 @@ func run(_ command: String, _ input: Input) async throws {
           throw CredentialError("invalid-arguments", "Remote timeout must be finite.")
         }
         let subject = "credential \(describeCommand([name])); SSH \(describeCommand([validated.target])); remote cwd /; \(describeCommand(validated.arguments))"
-        guard subject.count <= 400 else {
+        guard subject.count <= touchIDTextLimit else {
           throw CredentialError("command-too-long", "The remote approval is too long to show in full.")
         }
         target = subject
@@ -543,7 +532,7 @@ func run(_ command: String, _ input: Input) async throws {
         }
         resolved = [try resolveProgram(program)] + arguments.dropFirst()
         let shown = describeCommand(resolved)
-        guard shown.count <= 400 else {
+        guard shown.count <= touchIDTextLimit else {
           throw CredentialError("command-too-long", "The command is too long to show in full for approval.")
         }
         try Keychain.authenticateOwner(

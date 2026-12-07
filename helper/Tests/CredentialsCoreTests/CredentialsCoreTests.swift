@@ -230,7 +230,9 @@ let catalog = Catalog(
 }
 
 let emulatorPath = "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
-let emulatorPin = #"identifier "qemu-system-aarch64" and anchor apple generic and certificate leaf[subject.OU] = TEAM"#
+let emulatorPin = ExecutablePin(
+  requirement: #"(identifier "qemu-system-aarch64" and certificate leaf[subject.OU] = TEAM) and anchor apple generic"#,
+  identifier: "qemu-system-aarch64", team: "TEAM", isInjectable: true)
 
 func typingError(_ credential: Credential, bundleIdentifier: String?, executablePath: String?) -> CredentialError? {
   do {
@@ -260,15 +262,46 @@ func typingError(_ credential: Credential, bundleIdentifier: String?, executable
   #expect(typingError(credential, bundleIdentifier: nil, executablePath: emulatorPath)?.code == "app-unpinned")
   credential.executablePins = [emulatorPath: emulatorPin]
   let grant = try credential.appGrant(name: "pin", app: "qemu", bundleIdentifier: nil, executablePath: emulatorPath)
-  #expect(grant == AppGrant(target: emulatorPath, requirement: emulatorPin))
+  #expect(grant == AppGrant(target: emulatorPath, requirement: emulatorPin.requirement))
   for path in ["/tmp/qemu-system-aarch64", emulatorPath.uppercased(), emulatorPath + "/"] {
     #expect(typingError(credential, bundleIdentifier: nil, executablePath: path)?.code == "app-no-bundle-identifier")
   }
   let bundle = try credential.appGrant(
-    name: "pin", app: "iPhone Mirroring", bundleIdentifier: "COM.apple.screencontinuity", executablePath: "/x")
+    name: "pin", app: "iPhone Mirroring", bundleIdentifier: "COM.apple.screencontinuity", executablePath: emulatorPath)
   #expect(bundle.requirement == #"anchor apple generic and identifier "COM.apple.screencontinuity""#)
   #expect((try? Catalog.validateApps(["com.apple.ScreenContinuity", emulatorPath])) != nil)
   for apps in [["sdk/emulator/qemu"], ["/a] → [b"], ["/a,b"], ["/a//b"], ["/a\nb"]] {
     #expect((try? Catalog.validateApps(apps)) == nil)
   }
+}
+
+@Test func savingAppsPinsTheResolvedPathOnceAndShowsThePin() throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let binary = directory.appendingPathComponent("qemu-system-aarch64").resolvingSymlinksInPath().path
+  let link = directory.appendingPathComponent("qemu").path
+  #expect(FileManager.default.createFile(atPath: binary, contents: Data()))
+  try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: binary)
+  var pinned: [String] = []
+  var credential = Credential(description: "test", kind: .password, service: "s")
+  let before = credential
+  try credential.setApps(["com.apple.ScreenContinuity", link]) { path in
+    pinned.append(path)
+    return emulatorPin
+  }
+  #expect(credential.apps == ["com.apple.ScreenContinuity", binary])
+  #expect(pinned == [binary])
+  let shown = "\(binary) (signed as \"qemu-system-aarch64\", team TEAM; warning: allows code injection; an agent could read typed text)"
+  #expect(credential.appsChange(from: before) == "apps → [com.apple.ScreenContinuity, \(shown)]")
+  #expect(credential.summary == "password, no hosts; \"test\"; types into \(shown)")
+
+  let saved = credential
+  try credential.setApps([binary]) { _ in throw CredentialError("repinned", "") }
+  #expect(credential.executablePins == saved.executablePins)
+  #expect(credential.appsChange(from: saved) == "apps → [\(shown)] (removed com.apple.ScreenContinuity)")
+
+  var unpinned = credential
+  unpinned.executablePins = nil
+  #expect(credential.appsChange(from: unpinned) == "apps → [\(shown)]")
 }

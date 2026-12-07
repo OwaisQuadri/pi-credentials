@@ -24,7 +24,7 @@ public struct Credential: Codable, Equatable, Sendable {
   public var account: String?
   public var hosts: [String]
   public var apps: [String]
-  public var executablePins: [String: String]?
+  public var executablePins: [String: ExecutablePin]?
   public var rotation: String?
   public var grants: [String]
   public var env: String?
@@ -57,15 +57,15 @@ public struct Credential: Codable, Equatable, Sendable {
       throw CredentialError(
         "apps-required", "Typing needs an allowed-apps list. Ask the user to run: /cred edit \(name) and set apps.")
     }
-    if let executablePath, apps.contains(executablePath) {
-      guard let requirement = executablePins?[executablePath] else {
-        throw CredentialError(
-          "app-unpinned",
-          "'\(executablePath)' has no pinned code signature. Ask the user to run: /cred edit \(name) apps, and save the apps again.")
-      }
-      return AppGrant(target: executablePath, requirement: requirement)
-    }
     guard let bundleIdentifier, !bundleIdentifier.isEmpty else {
+      if let executablePath, apps.contains(executablePath) {
+        guard let pin = executablePins?[executablePath] else {
+          throw CredentialError(
+            "app-unpinned",
+            "'\(executablePath)' has no pinned code signature. Ask the user to run: /cred edit \(name) apps, and save the apps again.")
+        }
+        return AppGrant(target: executablePath, requirement: pin.requirement)
+      }
       guard let executablePath else {
         throw CredentialError(
           "app-no-bundle-identifier", "'\(app)' has no bundle identifier and no executable path, so no allowed app can match it.")
@@ -81,6 +81,57 @@ public struct Credential: Codable, Equatable, Sendable {
     }
     return AppGrant(
       target: bundleIdentifier, requirement: "anchor apple generic and identifier \(bundleIdentifier.debugDescription)")
+  }
+
+  public mutating func setApps(_ entries: [String], pin: (String) throws -> ExecutablePin) throws {
+    try Catalog.validateApps(entries)
+    let resolved = entries.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).resolvingSymlinksInPath().path : $0 }
+    try Catalog.validateApps(resolved)
+    var pins: [String: ExecutablePin] = [:]
+    for path in resolved where path.hasPrefix("/") {
+      pins[path] = try executablePins?[path] ?? pin(path)
+    }
+    apps = resolved
+    executablePins = pins.isEmpty ? nil : pins
+  }
+
+  public var summary: String {
+    let hostText = hosts.isEmpty ? "any host" : hosts.joined(separator: ", ")
+    let rotationText = rotation.map { "; rotation link \($0)" } ?? ""
+    let pinText = apps.filter { executablePins?[$0] != nil }.map { "; types into \(appEntry($0))" }.joined()
+    return "\(kind.rawValue), \(kind == .apiKey ? hostText : "no hosts"); "
+      + "\(description.debugDescription)\(rotationText)\(pinText)"
+  }
+
+  public func appsChange(from before: Credential) -> String? {
+    guard before.apps != apps || before.executablePins != executablePins else { return nil }
+    let removed = before.apps.filter { !apps.contains($0) }
+    return "apps → [\(apps.map(appEntry).joined(separator: ", "))]"
+      + (removed.isEmpty ? "" : " (removed \(removed.joined(separator: ", ")))")
+  }
+
+  func appEntry(_ app: String) -> String {
+    guard let pin = executablePins?[app] else { return app }
+    return "\(app) (\(pin.summary))"
+  }
+}
+
+public struct ExecutablePin: Codable, Equatable, Sendable {
+  public var requirement: String
+  public var identifier: String
+  public var team: String?
+  public var isInjectable: Bool
+
+  public init(requirement: String, identifier: String, team: String?, isInjectable: Bool) {
+    self.requirement = requirement
+    self.identifier = identifier
+    self.team = team
+    self.isInjectable = isInjectable
+  }
+
+  public var summary: String {
+    "signed as \(identifier.debugDescription), \(team.map { "team \($0)" } ?? "Apple")"
+      + (isInjectable ? "; warning: allows code injection; an agent could read typed text" : "")
   }
 }
 
