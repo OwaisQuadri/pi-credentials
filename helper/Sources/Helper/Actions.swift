@@ -458,7 +458,10 @@ func typeValue(
     throw CredentialError("app-not-running", "No running app matches '\(app)'.")
   }
   guard matches.count == 1 else {
-    throw CredentialError("app-ambiguous", "\(matches.count) running apps match '\(app)'. Use a bundle identifier.")
+    let advice =
+      matches.allSatisfy { $0.bundleIdentifier == nil }
+      ? "Run only one instance." : "Use a bundle identifier, or run only one instance."
+    throw CredentialError("app-ambiguous", "\(matches.count) running apps match '\(app)'. \(advice)")
   }
   let grant = try credential.appGrant(
     name: name, app: app, bundleIdentifier: target.bundleIdentifier,
