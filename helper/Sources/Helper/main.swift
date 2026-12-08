@@ -65,6 +65,7 @@ func remotes(at directory: String?) -> [String] {
   let process = Process()
   process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
   process.arguments = ["-C", directory, "remote", "-v"]
+  process.environment = ProcessEnvironment.values.filter { !$0.key.hasPrefix("GIT_") }
   let pipe = Pipe()
   process.standardOutput = pipe
   process.standardError = FileHandle.nullDevice
@@ -77,11 +78,12 @@ func remotes(at directory: String?) -> [String] {
     .map { String($0.split(separator: " ").first ?? "") }))
 }
 
+enum ProcessEnvironment {
+  @TaskLocal static var values = ProcessInfo.processInfo.environment
+}
+
 func credDirectory() -> String {
-  let root =
-    ProcessInfo.processInfo.environment["PI_CODING_AGENT_DIR"]
-    ?? NSHomeDirectory() + "/.pi/agent"
-  let directory = root + "/cred"
+  let directory = agentDirectory() + "/cred"
   try? FileManager.default.createDirectory(
     atPath: directory, withIntermediateDirectories: true,
     attributes: [.posixPermissions: 0o700])
@@ -587,7 +589,9 @@ func run(_ command: String, _ input: Input) async throws {
         "invalid-path", "The file must be named .env or .env.<suffix>, but not .example, .sample, .template, or .dist.")
     }
     guard directory == root || directory.hasPrefix(root + "/") else {
-      throw CredentialError("invalid-path", "The file must be inside the project directory.")
+      throw CredentialError(
+        "invalid-path",
+        "\(path) is outside the session's working directory. The file must be inside the session's working directory.")
     }
     try requireUncommittable(path)
     let granted = catalog.credentials.keys.sorted().filter {

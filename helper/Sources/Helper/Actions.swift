@@ -528,7 +528,7 @@ func git(_ directory: String, _ arguments: [String]) -> (status: Int32, output: 
   let process = Process()
   process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
   process.arguments = ["-C", directory] + arguments
-  process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+  process.environment = ProcessEnvironment.values.filter { !$0.key.hasPrefix("GIT_") }
   let pipe = Pipe()
   process.standardOutput = pipe
   process.standardError = FileHandle.nullDevice

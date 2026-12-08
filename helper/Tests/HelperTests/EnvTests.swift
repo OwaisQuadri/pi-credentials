@@ -33,16 +33,18 @@ extension Fixture {
       ])
   }
 
-  func env(_ path: String, cwd: URL? = nil) async throws {
-    try await run("env", ["cwd": (cwd ?? directory).path, "path": path])
+  func env(_ path: String, cwd: URL? = nil, environment: [String: String] = [:]) async throws {
+    try await run("env", ["cwd": (cwd ?? directory).path, "path": path], environment: environment)
   }
 
-  func envError(_ path: String, cwd: URL? = nil) async throws -> CredentialError {
-    try await #require(throws: CredentialError.self) { try await env(path, cwd: cwd) }
+  func envError(_ path: String, cwd: URL? = nil, environment: [String: String] = [:]) async throws
+    -> CredentialError
+  {
+    try await #require(throws: CredentialError.self) { try await env(path, cwd: cwd, environment: environment) }
   }
 }
 
-@Suite(.serialized) struct EnvTests {
+struct EnvTests {
   @Test func envRefusesAFileOutsideAGitWorkTree() async throws {
     let fixture = try Fixture()
     let outside = try makeOutsideDirectory()
@@ -84,21 +86,21 @@ extension Fixture {
     try await fixture.addAPIKey()
     let error = try await fixture.envError(".env")
     #expect(error.code == "tracked")
+    let contents = try String(contentsOf: fixture.directory.appendingPathComponent(".env"), encoding: .utf8)
+    #expect(contents == "TRACKED=1\n")
   }
 
   @Test func envIgnoresGitDirFromTheEnvironment() async throws {
     let fixture = try Fixture()
     let outside = try makeOutsideDirectory()
-    let previous = getenv("GIT_DIR").map { String(cString: $0) }
     defer {
-      if let previous { setenv("GIT_DIR", previous, 1) } else { unsetenv("GIT_DIR") }
       try? FileManager.default.removeItem(at: fixture.directory)
       try? FileManager.default.removeItem(at: outside)
     }
     try Data(".env\n".utf8).write(to: fixture.directory.appendingPathComponent(".git/info/exclude"))
     try await fixture.addAPIKey()
-    setenv("GIT_DIR", fixture.directory.appendingPathComponent(".git").path, 1)
-    let error = try await fixture.envError(".env", cwd: outside)
+    let error = try await fixture.envError(
+      ".env", cwd: outside, environment: ["GIT_DIR": fixture.directory.appendingPathComponent(".git").path])
     #expect(error.code == "outside-work-tree")
     #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent(".env").path))
   }
@@ -116,7 +118,9 @@ extension Fixture {
     let fixture = try Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let error = try await fixture.envError("sub/missing/.env")
-    #expect(error.code == "missing-directory")
+    #expect(
+      error.code == "missing-directory"
+        && error.description.contains("The folder \(fixture.directory.path)/sub/missing does not exist"))
   }
 
   @Test func envRefusesASymlinkedFolderOutsideTheWorkingDirectory() async throws {
@@ -129,7 +133,10 @@ extension Fixture {
     try FileManager.default.createSymbolicLink(
       at: fixture.directory.appendingPathComponent("link"), withDestinationURL: outside)
     let error = try await fixture.envError("link/.env")
-    #expect(error.code == "invalid-path")
+    let path = outside.appendingPathComponent(".env").path
+    #expect(
+      error.code == "invalid-path"
+        && error.description.hasPrefix("\(path) is outside the session's working directory"))
     #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent(".env").path))
   }
 }
