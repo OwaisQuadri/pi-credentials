@@ -133,20 +133,15 @@ struct Fixture {
     }
   }
 
-  func run(_ command: String, _ request: [String: Any]) async throws {
-    let previousAgentDirectory = getenv("PI_CODING_AGENT_DIR").map { String(cString: $0) }
-    setenv("PI_CODING_AGENT_DIR", directory.appendingPathComponent("agent").path, 1)
-    defer {
-      if let previousAgentDirectory {
-        setenv("PI_CODING_AGENT_DIR", previousAgentDirectory, 1)
-      } else {
-        unsetenv("PI_CODING_AGENT_DIR")
-      }
-    }
+  func run(_ command: String, _ request: [String: Any], environment: [String: String] = [:]) async throws {
+    var values = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+    values["PI_CODING_AGENT_DIR"] = directory.appendingPathComponent("agent").path
     let input = try JSONDecoder().decode(Input.self, from: JSONSerialization.data(withJSONObject: request))
-    try await Keychain.$calls.withValue(keychain.calls) {
-      try await Signing.$pin.withValue({ _ in emulatorPin }) {
-        try await Helper.run(command, input)
+    try await ProcessEnvironment.$values.withValue(values) {
+      try await Keychain.$calls.withValue(keychain.calls) {
+        try await Signing.$pin.withValue({ _ in emulatorPin }) {
+          try await Helper.run(command, input)
+        }
       }
     }
   }

@@ -126,7 +126,7 @@ The remote timeout defaults to 600 seconds and clamps finite values to 1...3600.
 
 `cred_notarize` refuses `--password` and keychain-profile options, and requires `--apple-id` and `--team-id`. The helper passes the password on standard input, so it never appears in the process list.
 
-`.env` files hold only `api-key` and `app-password` credentials of 8 or more characters. The file must be inside the project and be named `.env` or `.env.<suffix>`, but not `.example`, `.sample`, `.template`, or `.dist`. Inside a Git repository, Git must ignore the file and must not track it. An existing file keeps its other lines; the helper replaces only the variables that it manages. The helper writes the file with mode 600 and refuses a symlink.
+`.env` files hold only `api-key` and `app-password` credentials of 8 or more characters. The file must be named `.env` or `.env.<suffix>`, but not `.example`, `.sample`, `.template`, or `.dist`. The file must be inside the session's working directory and inside a Git work tree that ignores it, and Git must not track it. Its folder must exist. The helper refuses a file outside a Git work tree, such as `.env` in the home folder: start the session in the project folder or pass a path below it. The helper ignores `GIT_*` environment variables for this check. An existing file keeps its other lines; the helper replaces only the variables that it manages. The helper writes the file with mode 600 and refuses a symlink.
 
 To use `cred env create` from your shell, link it once:
 

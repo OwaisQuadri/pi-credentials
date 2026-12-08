@@ -27,7 +27,7 @@ struct LeakReport: Encodable {
 }
 
 func agentDirectory() -> String {
-  ProcessInfo.processInfo.environment["PI_CODING_AGENT_DIR"] ?? NSHomeDirectory() + "/.pi/agent"
+  ProcessEnvironment.values["PI_CODING_AGENT_DIR"] ?? NSHomeDirectory() + "/.pi/agent"
 }
 
 func sessionsRoot() -> String { standardPath(agentDirectory() + "/sessions") }

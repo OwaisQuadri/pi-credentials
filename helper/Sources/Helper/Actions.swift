@@ -524,24 +524,38 @@ func isEnvFileName(_ path: String) -> Bool {
   return !templateSuffixes.contains { base.hasSuffix($0) }
 }
 
-func git(_ directory: String, _ arguments: [String]) -> Int32 {
+func git(_ directory: String, _ arguments: [String]) -> (status: Int32, output: String) {
   let process = Process()
   process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
   process.arguments = ["-C", directory] + arguments
-  process.standardOutput = FileHandle.nullDevice
+  process.environment = ProcessEnvironment.values.filter { !$0.key.hasPrefix("GIT_") }
+  let pipe = Pipe()
+  process.standardOutput = pipe
   process.standardError = FileHandle.nullDevice
-  guard (try? process.run()) != nil else { return -1 }
+  guard (try? process.run()) != nil else { return (-1, "") }
+  let data = pipe.fileHandleForReading.readDataToEndOfFile()
   process.waitUntilExit()
-  return process.terminationStatus
+  return (process.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
 func requireUncommittable(_ path: String) throws {
   let directory = (path as NSString).deletingLastPathComponent
-  guard git(directory, ["rev-parse", "--is-inside-work-tree"]) == 0 else { return }
-  guard git(directory, ["ls-files", "--error-unmatch", "--", path]) != 0 else {
+  var isDirectory: ObjCBool = false
+  guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
+    throw CredentialError(
+      "missing-directory", "The folder \(directory) does not exist. Create it first, or pass a path in an existing folder.")
+  }
+  let workTree = git(directory, ["rev-parse", "--is-inside-work-tree"])
+  guard workTree.status == 0, workTree.output == "true\n" else {
+    throw CredentialError(
+      "outside-work-tree",
+      "\(path) is not inside a Git work tree. The file must be inside the session's working directory and inside a Git work tree that ignores it. Start the session in the project folder or pass a path below it."
+    )
+  }
+  guard git(directory, ["ls-files", "--error-unmatch", "--", path]).status != 0 else {
     throw CredentialError("tracked", "Git tracks \(path). Remove it from the index first: git rm --cached.")
   }
-  guard git(directory, ["check-ignore", "-q", "--", path]) == 0 else {
+  guard git(directory, ["check-ignore", "-q", "--", path]).status == 0 else {
     throw CredentialError("not-ignored", "Git does not ignore \(path). Add it to .gitignore first.")
   }
 }
